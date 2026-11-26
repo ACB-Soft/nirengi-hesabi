@@ -247,7 +247,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             GNSS Nirengi Ağı Dengeleme ve Raporlama
           </h2>
           <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-            TUSAGA-Aktif ve Rover ölçüleriyle 3D Gauss-Markov ağ dengelemesi, kalite kontrolü ve BÖHYY standartlarında onaylanabilir hesap karnesi.
+            TUSAGA-Aktif ve Rover ölçüleriyle 3D Gauss-Markov ağ dengelemesi, kalite kontrolü ve uluslararası standartlarda onaylanabilir hesap karnesi.
           </p>
         </div>
 
@@ -864,7 +864,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             </div>
 
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              Bu arşiv paketindeki orijinal ham RINEX ölçüleri, baz vektörleri veya koordinat verileri harici olarak değiştirilmiş ya da tahrif edilmiştir. Jeodezik doğruluk ve BÖHYY standartları gereği tahrif edilmiş veriler yüklenemez.
+              Bu arşiv paketindeki orijinal ham RINEX ölçüleri, baz vektörleri veya koordinat verileri harici olarak değiştirilmiş ya da tahrif edilmiştir. Jeodezik doğruluk standartları gereği tahrif edilmiş veriler yüklenemez.
             </p>
 
             <div className="flex justify-end pt-2">

@@ -399,3 +399,24 @@ export function getUncalibratedStations(stations: Record<string, Station> | Stat
   const list = Array.isArray(stations) ? stations : Object.values(stations);
   return list.filter((st) => !isStationAntennaCalibrated(st));
 }
+
+/**
+ * Checks whether the antenna height measurement type (vertical vs slant) is explicitly verified
+ * either via RINEX header COMMENT metadata or explicit user confirmation.
+ */
+export function isStationHeightTypeConfirmed(station: Station | undefined | null): boolean {
+  if (!station || !station.antenna) return false;
+  if (station.antenna.heightTypeConfirmed === true) return true;
+  if (station.antenna.isUserEdited === true) return true;
+  if (station.antenna.heightTypeSource === 'RINEX_COMMENT') return true;
+  return false;
+}
+
+/**
+ * Returns all stations whose antenna height measurement type is unconfirmed
+ */
+export function getUnconfirmedHeightTypeStations(stations: Record<string, Station> | Station[]): Station[] {
+  const list = Array.isArray(stations) ? stations : Object.values(stations);
+  return list.filter((st) => !isStationHeightTypeConfirmed(st));
+}
+

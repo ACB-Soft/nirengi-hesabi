@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import { WorkerProgressMessage } from '../workers/gnssBaselineWorker';
 import { BroadcastEphemeris, IonoParameters, Sp3OrbitData } from '../utils/rinexNavParser';
-import { getUncalibratedStations } from '../utils/antennaCatalogManager';
+import { getUncalibratedStations, getUnconfirmedHeightTypeStations } from '../utils/antennaCatalogManager';
 
 interface Props {
   baselines: BaselineVector[];
@@ -88,7 +88,10 @@ export const BaselinesTab: React.FC<Props> = ({
   const uncalibratedStations = useMemo(() => {
     return getUncalibratedStations(stations);
   }, [stations]);
-  const isSolveBlocked = uncalibratedStations.length > 0;
+  const unconfirmedHeightStations = useMemo(() => {
+    return getUnconfirmedHeightTypeStations(stations);
+  }, [stations]);
+  const isSolveBlocked = uncalibratedStations.length > 0 || unconfirmedHeightStations.length > 0;
   const hasOrbit = !!sp3Orbit || Object.keys(ephemerisMap).length > 0;
 
   const [selectedBaselineId, setSelectedBaselineId] = useState<string>(baselines[0]?.id || '');
@@ -275,9 +278,15 @@ export const BaselinesTab: React.FC<Props> = ({
             {stationCount >= 2 && (
               <button
                 onClick={() => {
-                  if (isSolveBlocked) {
+                  if (uncalibratedStations.length > 0) {
                     setSolverNotice(
                       `Baz çözümü engellendi: ${uncalibratedStations.map((s) => s.name).join(', ')} istasyonunun ANTEX anten kalibrasyonu eksiktir. Lütfen önce ATX dosyasını yükleyin.`
+                    );
+                    return;
+                  }
+                  if (unconfirmedHeightStations.length > 0) {
+                    setSolverNotice(
+                      `Baz çözümü engellendi: ${unconfirmedHeightStations.map((s) => s.name).join(', ')} istasyonlarında anten ölçü türü (Düşey/Eğik) onaylanmamıştır.`
                     );
                     return;
                   }
@@ -289,7 +298,7 @@ export const BaselinesTab: React.FC<Props> = ({
                     ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60'
                     : 'bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300 cursor-pointer'
                 }`}
-                title={isSolveBlocked ? 'Baz çözümü engellendi: Anten kalibrasyonu eksik' : 'İki istasyon seçerek gerçek RINEX çift fark baz çözümü yapın'}
+                title={isSolveBlocked ? 'Baz çözümü engellendi: Anten kalibrasyonu veya ölçü türü onayı eksik' : 'İki istasyon seçerek gerçek RINEX çift fark baz çözümü yapın'}
               >
                 <Plus className="w-3.5 h-3.5 text-sky-600" />
                 <span>Tekil Baz Çöz</span>
@@ -326,20 +335,20 @@ export const BaselinesTab: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Fail-Safe Protection Banner for Baselines */}
-        {isSolveBlocked && (
-          <div className="p-4 bg-rose-50 border-2 border-rose-400 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-rose-950 shadow-sm animate-in fade-in">
+        {/* Fail-Safe Protection Banner for Uncalibrated Antennas */}
+        {uncalibratedStations.length > 0 && (
+          <div className="p-4 bg-rose-50 border border-rose-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-rose-950 animate-in fade-in">
             <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                <AlertTriangle className="w-5 h-5 text-white animate-pulse" />
+              <div className="w-9 h-9 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5 text-white" />
               </div>
               <div className="space-y-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h4 className="text-sm font-extrabold text-rose-950">
                     Baz Çözümü &amp; Ağ Dengeleme Bloke Edildi ({uncalibratedStations.length} İstasyon Kalibrasyonsuz)
                   </h4>
-                  <span className="text-[10px] bg-rose-200 text-rose-900 border border-rose-300 px-2 py-0.5 rounded-full font-bold">
-                    BÖHYY &amp; IGS Güvenlik Koruması
+                  <span className="text-[11px] font-mono font-semibold text-rose-800">
+                    ▲ IGS ANTEX Güvenlik Koruması
                   </span>
                 </div>
                 <p className="text-xs text-rose-800 leading-relaxed">
@@ -372,6 +381,40 @@ export const BaselinesTab: React.FC<Props> = ({
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {/* Mandatory Height Measurement Type Gate Banner */}
+        {unconfirmedHeightStations.length > 0 && (
+          <div className="mt-3 p-4 bg-amber-50 border border-amber-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-amber-950">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-amber-600 text-white flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4 className="text-sm font-bold text-amber-950">
+                    Baz Çözümü Kilitli ({unconfirmedHeightStations.length} İstasyonun Ölçü Türü Onaysız)
+                  </h4>
+                  <span className="text-[11px] font-mono font-semibold text-amber-900">
+                    ▲ Zorunlu Ölçü Türü Kontrolü
+                  </span>
+                </div>
+                <p className="text-xs text-amber-900 leading-relaxed">
+                  Onay Bekleyen Noktalar: <strong>{unconfirmedHeightStations.map((s) => s.name).join(', ')}</strong>.
+                  RINEX dosyasında Düşey/Eğik ölçü türü tanımlanmadığı için baz çözümü başlatılmadan önce İstasyonlar sekmesinden onaylanmalıdır.
+                </p>
+              </div>
+            </div>
+            {onNavigateTab && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('stations')}
+                className="shrink-0 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap"
+              >
+                İstasyonlar Sekmesinde Onayla &rarr;
+              </button>
+            )}
           </div>
         )}
 

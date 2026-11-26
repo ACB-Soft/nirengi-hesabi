@@ -135,6 +135,8 @@ export function parseRinexHeaderMetadata(
   let deltaH = 0;
   let deltaE = 0;
   let deltaN = 0;
+  let detectedHeightType: 'vertical' | 'slant' | undefined;
+  let heightTypeSource: 'RINEX_COMMENT' | 'UNSPECIFIED' = 'UNSPECIFIED';
   let firstObsTime: string | undefined;
   let lastObsTime: string | undefined;
   let intervalSec: number | undefined;
@@ -302,6 +304,22 @@ export function parseRinexHeaderMetadata(
         }
         break;
       }
+
+      case 'COMMENT': {
+        const commentUpper = data.toUpperCase();
+        const isAntHeightComment =
+          /ANT|HEIGHT|MEAS|BUMPER|SHMP|ARP|POLE|SLANT|VERT|PILLAR|EGIK|EĞİK|DUSEY|DÜŞEY/.test(commentUpper);
+        if (isAntHeightComment) {
+          if (/\b(SLANT|SHMP|BUMPER|SLANT HEIGHT|TO EDGE|TO NOTCH|EĞİK|EGIK)\b/.test(commentUpper)) {
+            detectedHeightType = 'slant';
+            heightTypeSource = 'RINEX_COMMENT';
+          } else if (/\b(VERTICAL|VERT|TRUE VERTICAL|BOTTOM OF ANTENNA|TO ARP|POLE|PILLAR|DÜŞEY|DUSEY)\b/.test(commentUpper)) {
+            detectedHeightType = 'vertical';
+            heightTypeSource = 'RINEX_COMMENT';
+          }
+        }
+        break;
+      }
     }
   }
 
@@ -315,6 +333,10 @@ export function parseRinexHeaderMetadata(
 
   if (deltaH === 0) {
     warnings.push('Anten yüksekliği (Delta H) 0.000 m okundu. Saha ölçü defterine göre teyit ediniz.');
+  }
+
+  if (heightTypeSource === 'UNSPECIFIED') {
+    warnings.push('RINEX başlığında anten ölçü türü (Düşey / Eğik) tanımlanmamış. İstasyon düzenleme ekranından zorunlu onaylayınız.');
   }
 
   if (!antennaType || antennaType === 'UNKNOWN') {
@@ -343,6 +365,8 @@ export function parseRinexHeaderMetadata(
     deltaH,
     deltaE,
     deltaN,
+    detectedHeightType,
+    heightTypeSource,
     firstObsTime,
     lastObsTime,
     intervalSec,
@@ -1141,13 +1165,36 @@ export function createStationFromSummary(
 
   const existingAnt = options.existingStation?.antenna;
   const isUserEdited = existingAnt?.isUserEdited || (existingAnt?.measuredHeight !== undefined && existingAnt.measuredHeight > 0 && metadata.deltaH === 0);
+  const hasExplicitCommentType = metadata.heightTypeSource === 'RINEX_COMMENT' && !!metadata.detectedHeightType;
+  const existingConfirmed = existingAnt?.heightTypeConfirmed === true || isUserEdited;
 
-  const heightType = isUserEdited && existingAnt ? existingAnt.heightType : 'vertical';
+  const heightType =
+    existingConfirmed && existingAnt
+      ? existingAnt.heightType
+      : hasExplicitCommentType
+      ? metadata.detectedHeightType!
+      : 'vertical';
+
+  const heightTypeConfirmed = Boolean(existingConfirmed || hasExplicitCommentType);
+  const heightTypeSource: 'RINEX_COMMENT' | 'USER' | 'UNSPECIFIED' = existingConfirmed
+    ? (existingAnt?.heightTypeSource || 'USER')
+    : hasExplicitCommentType
+    ? 'RINEX_COMMENT'
+    : 'UNSPECIFIED';
+
   const measuredHeight = isUserEdited && existingAnt ? existingAnt.measuredHeight : metadata.deltaH;
   const radius = isUserEdited && existingAnt?.radius !== undefined ? existingAnt.radius : (matched ? (matched.radius || 0.08) : 0.08);
   const verticalOffset = isUserEdited && existingAnt?.verticalOffset !== undefined ? existingAnt.verticalOffset : (matched ? (matched.verticalOffset || 0.0) : 0.0);
-  const correctedHeight = calculateCorrectedAntennaHeight(heightType, measuredHeight, radius, verticalOffset);
+  const effectiveOffset = heightType === 'slant' ? verticalOffset : 0;
+  const correctedHeight = calculateCorrectedAntennaHeight(heightType, measuredHeight, radius, effectiveOffset);
   const heightSource: 'USER' | 'RINEX' = isUserEdited ? 'USER' : (metadata.deltaH > 0 ? 'RINEX' : 'USER');
+
+  const c1 = 2.545728;
+  const c2 = 1.545728;
+  const pcoL3_U_m = (c1 * (pcoL1?.u ?? 0) - c2 * (pcoL2?.u ?? 0)) * 1e-3;
+  const groundH = geodeticApprox.h;
+  const arpH = Number((groundH + correctedHeight).toFixed(4));
+  const apcH = Number((groundH + correctedHeight + pcoL3_U_m).toFixed(4));
 
   return {
     id: metadata.markerName,
@@ -1159,15 +1206,20 @@ export function createStationFromSummary(
     z: metadata.approxZ,
     lat: geodeticApprox.lat,
     lon: geodeticApprox.lon,
-    h: geodeticApprox.h,
+    h: groundH,
+    groundH,
+    arpH,
+    apcH,
     projY: geodeticApprox.projY,
     projX: geodeticApprox.projX,
     antenna: {
       model,
       heightType,
+      heightTypeConfirmed,
+      heightTypeSource,
       measuredHeight,
       radius,
-      verticalOffset,
+      verticalOffset: effectiveOffset,
       correctedHeight,
       heightSource,
       isUserEdited,

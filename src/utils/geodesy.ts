@@ -699,6 +699,77 @@ export function calculateAntennaPhaseCenterHeight(
 }
 
 /**
+ * Reduces an ECEF coordinate solved at Antenna Phase Center (APC) level (e.g. from SPP)
+ * back to the physical Ground Marker by subtracting the station's 3D antenna vector
+ * (Delta E + PCO_E, Delta N + PCO_N, h_ARP + PCO_Up) in local ENU coordinates.
+ */
+export function reduceApcEcefToGroundMarker(
+  apcX: number,
+  apcY: number,
+  apcZ: number,
+  station: Station,
+  band: 'L1' | 'L2' | 'L3' = 'L1'
+): {
+  x: number;
+  y: number;
+  z: number;
+  lat: number;
+  lon: number;
+  h: number;
+  hArp: number;
+  hApcL3: number;
+} {
+  const apcGeo = ecefToGeodetic(apcX, apcY, apcZ);
+  const ant = station.antenna;
+  const isSlant = ant?.heightType === 'slant';
+  const hArp = calculateCorrectedAntennaHeight(
+    ant?.heightType || 'vertical',
+    ant?.measuredHeight || 0,
+    ant?.radius || 0.08,
+    isSlant ? (ant?.verticalOffset || 0) : 0
+  );
+  const dE = ant?.deltaE || 0;
+  const dN = ant?.deltaN || 0;
+
+  const p1 = ant?.pcoL1 || { n: 0, e: 0, u: 0 };
+  const p2 = ant?.pcoL2 || { n: 0, e: 0, u: 0 };
+  const c1 = 2.545728;
+  const c2 = 1.545728;
+
+  let pcoE_m = p1.e * 1e-3;
+  let pcoN_m = p1.n * 1e-3;
+  let pcoU_m = p1.u * 1e-3;
+
+  if (band === 'L2') {
+    pcoE_m = p2.e * 1e-3;
+    pcoN_m = p2.n * 1e-3;
+    pcoU_m = p2.u * 1e-3;
+  } else if (band === 'L3') {
+    pcoE_m = (c1 * p1.e - c2 * p2.e) * 1e-3;
+    pcoN_m = (c1 * p1.n - c2 * p2.n) * 1e-3;
+    pcoU_m = (c1 * p1.u - c2 * p2.u) * 1e-3;
+  }
+
+  const pcoL3_U_m = (c1 * p1.u - c2 * p2.u) * 1e-3;
+  const ecefDelta = enuToEcef(dE + pcoE_m, dN + pcoN_m, hArp + pcoU_m, apcGeo.lat, apcGeo.lon);
+  const mx = apcX - ecefDelta.dx;
+  const my = apcY - ecefDelta.dy;
+  const mz = apcZ - ecefDelta.dz;
+  const markerGeo = ecefToGeodetic(mx, my, mz);
+
+  return {
+    x: mx,
+    y: my,
+    z: mz,
+    lat: markerGeo.lat,
+    lon: markerGeo.lon,
+    h: markerGeo.h,
+    hArp,
+    hApcL3: Number((hArp + pcoL3_U_m).toFixed(4)),
+  };
+}
+
+/**
  * ANTEX v1.4 Parser
  * Parses antenna calibration files (.atx) for PCO and PCV parameters
  */
@@ -2549,7 +2620,9 @@ export function exportAdjustmentToExcel(
     'Dengelenmiş Z (m)',
     'Enlem (Derece)',
     'Boylam (Derece)',
-    'Elipsoit H (m)',
+    'H_zemin (m)',
+    'H_ARP (m)',
+    'H_APC LC (m)',
     'TM Sağa Y (m)',
     'TM Yukarı X (m)',
     'sigma_X (mm)',
@@ -2561,26 +2634,44 @@ export function exportAdjustmentToExcel(
     'sigma_H (mm)',
   ];
 
-  const coordRows = Object.values(adjResult.stations).map((st) => [
-    st.name,
-    st.type,
-    adjResult.fixedStationIds.includes(st.id) ? 'SABİT (CORS)' : 'SERBEST DENGELİ',
-    (st.adjustedX ?? st.x).toFixed(4),
-    (st.adjustedY ?? st.y).toFixed(4),
-    (st.adjustedZ ?? st.z).toFixed(4),
-    (st.adjustedLat ?? st.lat).toFixed(8),
-    (st.adjustedLon ?? st.lon).toFixed(8),
-    (st.adjustedH ?? st.h).toFixed(4),
-    (st.adjustedProjY ?? st.projY).toFixed(4),
-    (st.adjustedProjX ?? st.projX).toFixed(4),
-    (st.sigmaX ?? 0).toFixed(1),
-    (st.sigmaY ?? 0).toFixed(1),
-    (st.sigmaZ ?? 0).toFixed(1),
-    (st.semiMajor ?? 0).toFixed(1),
-    (st.semiMinor ?? 0).toFixed(1),
-    (st.ellipseAzimuth ?? 0).toFixed(2),
-    (st.sigmaH ?? 0).toFixed(1),
-  ]);
+  const coordRows = Object.values(adjResult.stations).map((st) => {
+    const isSlant = st.antenna?.heightType === 'slant';
+    const apcCalc = calculateAntennaPhaseCenterHeight(
+      st.antenna?.heightType || 'vertical',
+      st.antenna?.measuredHeight || 0,
+      st.antenna?.radius || 0.09,
+      isSlant ? (st.antenna?.verticalOffset || 0) : 0,
+      st.antenna?.pcoL1?.u ?? 0,
+      st.antenna?.pcoL2?.u ?? 0,
+      'L3'
+    );
+    const groundH = st.groundH ?? st.adjustedH ?? st.h;
+    const arpH = st.arpH ?? Number((groundH + apcCalc.hArp).toFixed(4));
+    const apcH = st.apcH ?? Number((groundH + apcCalc.hApcL3).toFixed(4));
+
+    return [
+      st.name,
+      st.type,
+      adjResult.fixedStationIds.includes(st.id) ? 'SABİT (CORS)' : 'SERBEST DENGELİ',
+      (st.adjustedX ?? st.x).toFixed(4),
+      (st.adjustedY ?? st.y).toFixed(4),
+      (st.adjustedZ ?? st.z).toFixed(4),
+      (st.adjustedLat ?? st.lat).toFixed(8),
+      (st.adjustedLon ?? st.lon).toFixed(8),
+      groundH.toFixed(4),
+      arpH.toFixed(4),
+      apcH.toFixed(4),
+      (st.adjustedProjY ?? st.projY).toFixed(4),
+      (st.adjustedProjX ?? st.projX).toFixed(4),
+      (st.sigmaX ?? 0).toFixed(1),
+      (st.sigmaY ?? 0).toFixed(1),
+      (st.sigmaZ ?? 0).toFixed(1),
+      (st.semiMajor ?? 0).toFixed(1),
+      (st.semiMinor ?? 0).toFixed(1),
+      (st.ellipseAzimuth ?? 0).toFixed(2),
+      (st.sigmaH ?? 0).toFixed(1),
+    ];
+  });
 
   const wsCoords = XLSX.utils.aoa_to_sheet([coordHeaders, ...coordRows]);
   XLSX.utils.book_append_sheet(wb, wsCoords, 'Dengelenmiş Koordinatlar');

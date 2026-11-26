@@ -40,6 +40,8 @@ export interface JobConfig {
 export interface AntennaData {
   model: string;
   heightType: AntennaHeightType;
+  heightTypeConfirmed?: boolean; // True when explicitly specified in RINEX comments or confirmed by user
+  heightTypeSource?: 'RINEX_COMMENT' | 'USER' | 'UNSPECIFIED';
   measuredHeight: number; // meters
   radius: number; // meters (for slant calculation)
   verticalOffset: number; // meters
@@ -336,6 +338,8 @@ export interface RinexHeaderMetadata {
   deltaH: number;
   deltaE: number;
   deltaN: number;
+  detectedHeightType?: AntennaHeightType;
+  heightTypeSource?: 'RINEX_COMMENT' | 'UNSPECIFIED';
   firstObsTime?: string;
   lastObsTime?: string;
   intervalSec?: number;

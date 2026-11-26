@@ -43,7 +43,7 @@ export interface ImportArchiveResult {
 }
 
 /**
- * Generates human-readable BÖHYY Network Adjustment & Project summary text
+ * Generates human-readable 3D Network Adjustment & Project summary text
  */
 function generateProjectSummaryText(project: SavedProject): string {
   const pData = project.data;
@@ -52,7 +52,7 @@ function generateProjectSummaryText(project: SavedProject): string {
 
   let text = '================================================================================\n';
   text += '                    GNSS NİRENGİ AĞI VE DENGELEME RAPORU ÖZETİ\n';
-  text += '              (BÖHYY & ITRF96 / TUREF Jeodezik Standartlarında Üretilmiştir)\n';
+  text += '              (3D Jeodezik Ağ Dengeleme Standartlarında Üretilmiştir)\n';
   text += '================================================================================\n\n';
 
   text += `Proje Adı           : ${project.name}\n`;

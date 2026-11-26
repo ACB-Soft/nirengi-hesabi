@@ -160,23 +160,19 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
       {selectedSubTab === 'coords' && (
         <div className="space-y-3.5">
           {/* Geodetic Height Reduction Verification Banner */}
-          <div className="p-3.5 bg-emerald-50/90 border border-emerald-200 rounded-xl text-xs flex items-start gap-3 shadow-2xs">
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+          <div className="p-3.5 bg-emerald-50/90 border border-emerald-200 rounded-xl text-xs flex items-start gap-3">
+            <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
             <div className="space-y-1 flex-1">
-              <div className="flex items-center justify-between flex-wrap gap-1 font-bold text-emerald-950">
-                <span className="flex items-center gap-2">
-                  Dengeleme Koordinatları Zemin Noktası Röper Kotuna (H_zemin) İndirgenmiştir
+              <div className="flex items-center justify-between flex-wrap gap-2 font-bold text-emerald-950">
+                <span>
+                  Vektör Seviyesinde Zemin İndirgemesi (Topcon Tools / TBC Standardı)
                 </span>
-                <span className="px-2 py-0.5 bg-emerald-200/80 text-emerald-900 rounded font-mono text-[10px]">
-                  H_zemin = H_APC - h_APC
+                <span className="px-2 py-0.5 bg-emerald-200/70 text-emerald-950 rounded font-mono text-[10px] tabular-nums">
+                  ΔR_zemin = ΔR_APC − δ_To + δ_From  ⇒  Dengeleme = H_zemin
                 </span>
               </div>
-              <p className="text-[11px] text-emerald-800 leading-relaxed">
-                GNSS uydu sinyalleri anten faz merkezinde (APC) kaydedilmektedir. Ağ dengelemesi algoritmasında
-                alet yüksekliği eğik/düşey geometrisiyle Anten Referans Düzlemine (<strong>h_ARP</strong>), ardından
-                <strong> IGS ANTEX 1.4 Bölüm 3</strong> mutlak kalibrasyon ofsetleri (+PCO_Up) eklenerek toplam faz yüksekliği
-                (<strong>h_APC</strong>) hesaplanmış ve dengeleme sonuçlarından düşülmüştür.
-                Aşağıdaki tablolarda yer alan elipsoidal yükseklikler doğrudan zemindeki nokta röperine (<strong>H_zemin</strong>) aittir.
+              <p className="text-[11px] text-emerald-900 leading-relaxed">
+                GNSS sinyalleri anten faz merkezinde (<strong>APC</strong>) gözlemlenir. Baz çözüm aşamasında her istasyonun dik ARP yüksekliği (<strong>h_ARP</strong>) ve IGS ANTEX 1.4 faz merkezi ofsetleri (<strong>PCO_Up</strong>) geometrik baz vektörlerinden düşülerek vektörler doğrudan zemin röperleri arasına indirgenir. Bu nedenle 3B ağ dengelemesi doğrudan <strong>H_zemin</strong> kotunu üretir; <strong>H_ARP = H_zemin + h_ARP</strong> ve <strong>H_APC = H_zemin + h_APC</strong> seviyeleri ise kontrol için ayrı sütunlarda sunulmaktadır.
               </p>
             </div>
           </div>
@@ -187,7 +183,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setCoordViewMode('standard')}
-                className={`px-3 py-1.5 rounded-md text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                className={`px-3 py-1.5 rounded-md text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                   coordViewMode === 'standard'
                     ? 'bg-white text-slate-900 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -199,7 +195,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setCoordViewMode('antenna_levels')}
-                className={`px-3 py-1.5 rounded-md text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                className={`px-3 py-1.5 rounded-md text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                   coordViewMode === 'antenna_levels'
                     ? 'bg-white text-indigo-900 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -211,17 +207,17 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
             </div>
 
             <span className="text-[11px] text-slate-500 font-medium">
-              IGS ANTEX 1.4 Kalibrasyonu: <strong className="text-emerald-700">Doğrulandı &amp; Düşüldü</strong>
+              IGS ANTEX 1.4 Kalibrasyonu: <strong className="text-emerald-700">Doğrulandı &amp; Vektör Bazında İndirgendi</strong>
             </span>
           </div>
 
-          {/* Table View 1: Standard Coordinates */}
+          {/* Table View 1: Standard Coordinates with Separate H_zemin, H_ARP, H_APC Columns */}
           {coordViewMode === 'standard' ? (
             <div className="space-y-2">
               <div className="overflow-x-auto rounded-xl border border-slate-200">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
-                    <tr className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200">
+                    <tr className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200 whitespace-nowrap">
                       <th className="py-2.5 px-3">Nokta ID</th>
                       <th className="py-2.5 px-3">Durum</th>
                       <th className="py-2.5 px-3 text-right">Dengelenmiş X (m)</th>
@@ -229,21 +225,41 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                       <th className="py-2.5 px-3 text-right">Dengelenmiş Z (m)</th>
                       <th className="py-2.5 px-3 text-right">TM Sağa Y (m)</th>
                       <th className="py-2.5 px-3 text-right">TM Yukarı X (m)</th>
-                      <th className="py-2.5 px-3 text-right bg-emerald-50/50 text-emerald-900 font-bold" title="Alet yüksekliği ve PCO düşülmüş zemin röper kotu">
-                        Zemin Elip. H (m)
+                      <th className="py-2.5 px-3 text-right bg-emerald-50/70 text-emerald-950 font-bold" title="Ağ dengelemesinin ürettiği zemin noktası röper elipsoidal kotu">
+                        H_zemin (m)
+                      </th>
+                      <th className="py-2.5 px-3 text-right text-slate-800" title="Anten Referans Düzlemi kotu: H_zemin + h_ARP">
+                        H_ARP (m)
+                      </th>
+                      <th className="py-2.5 px-3 text-right text-indigo-900 font-semibold" title="Faz Merkezi LC kotu: H_zemin + h_APC(LC)">
+                        H_APC (m)
                       </th>
                       <th className="py-2.5 px-3 text-right">σ_E (mm)</th>
                       <th className="py-2.5 px-3 text-right">σ_N (mm)</th>
                       <th className="py-2.5 px-3 text-right">σ_U (mm)</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 font-mono">
+                  <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                     {stationList.map((st) => {
                       const isFixed = hasFixedDatum && st.isFixed.x && st.isFixed.y && st.isFixed.z;
+                      const isSlant = st.antenna?.heightType === 'slant';
+                      const apcCalc = calculateAntennaPhaseCenterHeight(
+                        st.antenna?.heightType || 'vertical',
+                        st.antenna?.measuredHeight || 0,
+                        st.antenna?.radius || 0.09,
+                        isSlant ? (st.antenna?.verticalOffset || 0) : 0,
+                        st.antenna?.pcoL1?.u ?? 0,
+                        st.antenna?.pcoL2?.u ?? 0,
+                        'L3'
+                      );
+                      const groundH = st.groundH ?? st.adjustedH ?? st.h;
+                      const arpH = st.arpH ?? Number((groundH + apcCalc.hArp).toFixed(4));
+                      const apcH = st.apcH ?? Number((groundH + apcCalc.hApcL3).toFixed(4));
+
                       return (
                         <tr key={st.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="py-2.5 px-3 font-bold font-sans text-slate-900">{st.name}</td>
-                          <td className="py-2.5 px-3 font-sans">
+                          <td className="py-2.5 px-3 font-bold font-sans text-slate-900 whitespace-nowrap">{st.name}</td>
+                          <td className="py-2.5 px-3 font-sans whitespace-nowrap">
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                                 isFixed ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
@@ -267,8 +283,14 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                           <td className="py-2.5 px-3 text-right font-bold text-sky-800">
                             {(st.adjustedProjX ?? st.projX).toFixed(4)}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-bold text-emerald-900 bg-emerald-50/30">
-                            {(st.groundH ?? st.adjustedH ?? st.h).toFixed(4)}
+                          <td className="py-2.5 px-3 text-right font-bold text-emerald-950 bg-emerald-50/40">
+                            {groundH.toFixed(4)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-slate-700">
+                            {arpH.toFixed(4)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-indigo-800 font-semibold">
+                            {apcH.toFixed(4)}
                           </td>
                           <td className="py-2.5 px-3 text-right text-slate-600">
                             {(st.sigmaEast ?? st.sigmaX ?? 0).toFixed(1)}
@@ -285,8 +307,8 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                   </tbody>
                 </table>
               </div>
-              <p className="text-[11px] text-slate-400">
-                * TM Koordinatları DOM {config.dom}° dilim esas alınarak hesaplanmıştır. Zemin Elip. H kotu alet yüksekliği ve anten faz merkezi ofsetleri düşülerek doğrudan zemin seviyesine indirgenmiştir. σ_E, σ_N ve σ_U yerel topomerkezi eksen duyarlıklarıdır (1-sigma).
+              <p className="text-[11px] text-slate-500">
+                * TM Koordinatları DOM {config.dom}° dilim esas alınarak hesaplanmıştır. <strong>H_zemin</strong> dengelenmiş noktanın zemin elipsoidal kotudur; <strong>H_ARP = H_zemin + h_ARP</strong> ve <strong>H_APC = H_zemin + h_APC(LC)</strong> anten referans/faz merkezi seviyeleridir. σ_E, σ_N ve σ_U yerel topomerkezi eksen duyarlıklarıdır (1-sigma).
               </p>
             </div>
           ) : (
@@ -388,7 +410,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                 <div className="font-mono text-[10px] text-slate-700 pl-5 space-y-0.5">
                   <div>1. Dik Anten Boyu: <strong className="text-slate-900">h_ARP = √(s² - R²) - Δh_çentik</strong> (Düşey ölçüde: h_ARP = h_ölçü)</div>
                   <div>2. Faz Merkezi Yüksekliği: <strong className="text-purple-800">h_APC = h_ARP + PCO_Up(LC)</strong></div>
-                  <div>3. Zemin Noktası Röper Kotu: <strong className="text-emerald-800">H_zemin = H_APC - h_APC</strong> (Ağ dengelemesi bu zemin kotunu üretir)</div>
+                  <div>3. Zemin Röperi ve Üst Seviyeler: Baz vektörleri faz merkezinden zemine indirgendiği için (<strong className="text-slate-900">ΔR_zemin = ΔR_APC − δ_To + δ_From</strong>) ağ dengelemesi doğrudan <strong className="text-emerald-800">H_zemin</strong> kotunu üretir; <strong className="text-slate-900">H_ARP = H_zemin + h_ARP</strong> ve <strong className="text-purple-800">H_APC = H_zemin + h_APC</strong>.</div>
                 </div>
               </div>
             </div>

@@ -8,6 +8,7 @@
  */
 
 import { JobConfig, AdjustmentResult, Station, BaselineVector } from '../types/gnss';
+import { calculateAntennaPhaseCenterHeight } from './geodesy';
 
 /**
  * Generates an AutoCAD / Netcad compatible ASCII DXF file (R12/R2000).
@@ -468,7 +469,9 @@ export function exportNetworkToCsv(
     'Durum',
     'TM Sağa Y (m)',
     'TM Yukarı X (m)',
-    'Elipsoit Yüksekliği h (m)',
+    'H_zemin (m)',
+    'H_ARP (m)',
+    'H_APC LC (m)',
     'Enlem (Derece)',
     'Boylam (Derece)',
     'ECEF X (m)',
@@ -485,13 +488,29 @@ export function exportNetworkToCsv(
 
   const rows = stationList.map((st) => {
     const isFixed = st.isFixed.x && st.isFixed.y && st.isFixed.z;
+    const isSlant = st.antenna?.heightType === 'slant';
+    const apcCalc = calculateAntennaPhaseCenterHeight(
+      st.antenna?.heightType || 'vertical',
+      st.antenna?.measuredHeight || 0,
+      st.antenna?.radius || 0.09,
+      isSlant ? (st.antenna?.verticalOffset || 0) : 0,
+      st.antenna?.pcoL1?.u ?? 0,
+      st.antenna?.pcoL2?.u ?? 0,
+      'L3'
+    );
+    const groundH = st.groundH ?? st.adjustedH ?? st.h;
+    const arpH = st.arpH ?? Number((groundH + apcCalc.hArp).toFixed(4));
+    const apcH = st.apcH ?? Number((groundH + apcCalc.hApcL3).toFixed(4));
+
     return [
       `"${st.name}"`,
       `"${st.type}"`,
       `"${isFixed ? 'CORS SABİT' : 'DENGELENDİ'}"`,
       (st.adjustedProjY ?? st.projY).toFixed(4),
       (st.adjustedProjX ?? st.projX).toFixed(4),
-      (st.adjustedH ?? st.h).toFixed(4),
+      groundH.toFixed(4),
+      arpH.toFixed(4),
+      apcH.toFixed(4),
       (st.adjustedLat ?? st.lat).toFixed(8),
       (st.adjustedLon ?? st.lon).toFixed(8),
       (st.adjustedX ?? st.x).toFixed(4),

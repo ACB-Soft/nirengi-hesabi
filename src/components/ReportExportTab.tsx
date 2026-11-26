@@ -8,7 +8,7 @@
 
 import React, { useState } from 'react';
 import { JobConfig, AdjustmentResult, LoopClosure, Station } from '../types/gnss';
-import { exportAdjustmentToExcel } from '../utils/geodesy';
+import { exportAdjustmentToExcel, calculateAntennaPhaseCenterHeight } from '../utils/geodesy';
 import {
   exportNetworkToDxf,
   exportNetworkToKml,
@@ -171,17 +171,33 @@ export const ReportExportTab: React.FC<Props> = ({
 
     reportTxt += `--------------------------------------------------------------------------------\n`;
     reportTxt += `DENGELENMİŞ KOORDİNATLAR VE HATA ELİPSLERİ:\n`;
-    reportTxt += `Nokta       X(m)         Y(m)         Z(m)       TM-Y(m)      TM-X(m)      H(m)    sX(mm)  sY(mm)  sZ(mm)   a(mm)   b(mm) Az(G)\n`;
+    reportTxt += `Nokta       X(m)         Y(m)         Z(m)       TM-Y(m)      TM-X(m)     H_zemin(m)  H_ARP(m)    H_APC(m)  sE(mm)  sN(mm)  sU(mm)   a(mm)   b(mm) Az(G)\n`;
     reportTxt += `--------------------------------------------------------------------------------\n`;
 
     Object.values(adjustmentResult.stations).forEach((st) => {
+      const isSlant = st.antenna?.heightType === 'slant';
+      const apcCalc = calculateAntennaPhaseCenterHeight(
+        st.antenna?.heightType || 'vertical',
+        st.antenna?.measuredHeight || 0,
+        st.antenna?.radius || 0.09,
+        isSlant ? (st.antenna?.verticalOffset || 0) : 0,
+        st.antenna?.pcoL1?.u ?? 0,
+        st.antenna?.pcoL2?.u ?? 0,
+        'L3'
+      );
+      const groundH = st.groundH ?? st.adjustedH ?? st.h;
+      const arpH = st.arpH ?? Number((groundH + apcCalc.hArp).toFixed(4));
+      const apcH = st.apcH ?? Number((groundH + apcCalc.hApcL3).toFixed(4));
+
       const name = st.name.padEnd(10);
       const x = (st.adjustedX ?? st.x).toFixed(4).padStart(12);
       const y = (st.adjustedY ?? st.y).toFixed(4).padStart(12);
       const z = (st.adjustedZ ?? st.z).toFixed(4).padStart(12);
       const py = (st.adjustedProjY ?? st.projY).toFixed(3).padStart(12);
       const px = (st.adjustedProjX ?? st.projX).toFixed(3).padStart(12);
-      const h = (st.adjustedH ?? st.h).toFixed(3).padStart(9);
+      const hz = groundH.toFixed(4).padStart(11);
+      const ha = arpH.toFixed(4).padStart(11);
+      const hp = apcH.toFixed(4).padStart(11);
       const sx = (st.sigmaEast ?? st.sigmaX ?? 0).toFixed(1).padStart(7);
       const sy = (st.sigmaNorth ?? st.sigmaY ?? 0).toFixed(1).padStart(7);
       const sz = (st.sigmaUp ?? st.sigmaZ ?? 0).toFixed(1).padStart(7);
@@ -189,7 +205,7 @@ export const ReportExportTab: React.FC<Props> = ({
       const b = (st.semiMinor ?? 0).toFixed(1).padStart(7);
       const az = (st.ellipseAzimuth ?? 0).toFixed(1).padStart(6);
 
-      reportTxt += `${name} ${x} ${y} ${z} ${py} ${px} ${h} ${sx} ${sy} ${sz} ${a} ${b} ${az}\n`;
+      reportTxt += `${name} ${x} ${y} ${z} ${py} ${px} ${hz} ${ha} ${hp} ${sx} ${sy} ${sz} ${a} ${b} ${az}\n`;
     });
 
     reportTxt += `\n--------------------------------------------------------------------------------\n`;
@@ -665,11 +681,13 @@ export const ReportExportTab: React.FC<Props> = ({
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
             <table className="w-full text-left text-[11px] border-collapse font-mono">
               <thead>
-                <tr className="bg-slate-100 text-slate-800 font-sans font-bold border-b border-slate-200">
+                <tr className="bg-slate-100 text-slate-800 font-sans font-bold border-b border-slate-200 whitespace-nowrap">
                   <th className="p-2">Nokta ID</th>
                   <th className="p-2 text-right">TM Sağa Y (m)</th>
                   <th className="p-2 text-right">TM Yukarı X (m)</th>
-                  <th className="p-2 text-right">Elip. H (m)</th>
+                  <th className="p-2 text-right bg-emerald-50/70 text-emerald-950">H_zemin (m)</th>
+                  <th className="p-2 text-right">H_ARP (m)</th>
+                  <th className="p-2 text-right text-indigo-900">H_APC (m)</th>
                   <th className="p-2 text-right">σ_E (mm)</th>
                   <th className="p-2 text-right">σ_N (mm)</th>
                   <th className="p-2 text-right">a (mm)</th>
@@ -679,7 +697,7 @@ export const ReportExportTab: React.FC<Props> = ({
                   <th className="p-2 text-center font-sans">Durum</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200">
+              <tbody className="divide-y divide-slate-200 tabular-nums">
                 {Object.values(adjustmentResult.stations).map((st) => {
                   const hasFixedDatum = adjustmentResult.fixedStationIds.length > 0;
                   const isFixed = hasFixedDatum && st.isFixed.x && st.isFixed.y && st.isFixed.z;
@@ -687,6 +705,20 @@ export const ReportExportTab: React.FC<Props> = ({
                   const b = st.semiMinor ?? 0;
                   const c = st.semiAxisC ?? 0;
                   const isAccepted = isFixed || a <= 30.0;
+
+                  const isSlant = st.antenna?.heightType === 'slant';
+                  const apcCalc = calculateAntennaPhaseCenterHeight(
+                    st.antenna?.heightType || 'vertical',
+                    st.antenna?.measuredHeight || 0,
+                    st.antenna?.radius || 0.09,
+                    isSlant ? (st.antenna?.verticalOffset || 0) : 0,
+                    st.antenna?.pcoL1?.u ?? 0,
+                    st.antenna?.pcoL2?.u ?? 0,
+                    'L3'
+                  );
+                  const groundH = st.groundH ?? st.adjustedH ?? st.h;
+                  const arpH = st.arpH ?? Number((groundH + apcCalc.hArp).toFixed(4));
+                  const apcH = st.apcH ?? Number((groundH + apcCalc.hApcL3).toFixed(4));
 
                   return (
                     <tr key={st.id} className="hover:bg-slate-50">
@@ -697,7 +729,9 @@ export const ReportExportTab: React.FC<Props> = ({
                       <td className="p-2 text-right font-bold text-sky-900">
                         {(st.adjustedProjX ?? st.projX).toFixed(4)}
                       </td>
-                      <td className="p-2 text-right">{(st.groundH ?? st.adjustedH ?? st.h).toFixed(4)}</td>
+                      <td className="p-2 text-right font-bold text-emerald-950 bg-emerald-50/40">{groundH.toFixed(4)}</td>
+                      <td className="p-2 text-right text-slate-700">{arpH.toFixed(4)}</td>
+                      <td className="p-2 text-right text-indigo-800">{apcH.toFixed(4)}</td>
                       <td className="p-2 text-right text-slate-600">{(st.sigmaEast ?? st.sigmaX ?? 0).toFixed(1)}</td>
                       <td className="p-2 text-right text-slate-600">{(st.sigmaNorth ?? st.sigmaY ?? 0).toFixed(1)}</td>
                       <td className="p-2 text-right font-bold text-slate-900">

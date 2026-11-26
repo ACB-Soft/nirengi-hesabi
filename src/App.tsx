@@ -33,6 +33,7 @@ import {
 } from './utils/rinexNavParser';
 import {
   getUncalibratedStations,
+  getUnconfirmedHeightTypeStations,
   parseAntexContent,
   saveMultipleCustomAntennas,
   findAntennaInCatalog,
@@ -159,6 +160,13 @@ export default function App() {
       showToast('Dengeleme hesabı için önce Baz Çözümleri adımında gerçek RINEX baz vektörlerini hesaplayınız.');
       return;
     }
+    const unconfirmedHeights = getUnconfirmedHeightTypeStations(stations);
+    if (unconfirmedHeights.length > 0) {
+      showToast(
+        `Dengeleme engellendi: ${unconfirmedHeights.map((s) => s.name).join(', ')} noktalarında anten ölçü türü (Düşey/Eğik) onaylanmamıştır.`
+      );
+      return;
+    }
     setIsLoading(true);
     setTimeout(() => {
       try {
@@ -250,6 +258,13 @@ export default function App() {
     const uncalibrated = getUncalibratedStations(stations);
     if (uncalibrated.length > 0) {
       showToast(`Baz çözümü engellendi: ${uncalibrated.map((s) => s.name).join(', ')} anten kalibrasyonu eksik.`);
+      return;
+    }
+    const unconfirmedHeights = getUnconfirmedHeightTypeStations(stations);
+    if (unconfirmedHeights.length > 0) {
+      showToast(
+        `Baz çözümü engellendi: ${unconfirmedHeights.map((s) => s.name).join(', ')} noktalarında anten ölçü türü (Düşey/Eğik) onaylanmamıştır.`
+      );
       return;
     }
     const hasOrbit = !!sp3Orbit || Object.keys(ephemerisMap).length > 0;

@@ -35,6 +35,7 @@ import {
   geodeticToEcef,
   geodeticToTM,
   tmToGeodetic,
+  reduceApcEcefToGroundMarker,
 } from '../utils/geodesy';
 import {
   BroadcastEphemeris,
@@ -64,6 +65,8 @@ import {
   findAntennaInCatalog,
   isStationAntennaCalibrated,
   getUncalibratedStations,
+  isStationHeightTypeConfirmed,
+  getUnconfirmedHeightTypeStations,
 } from '../utils/antennaCatalogManager';
 import {
   Radio,
@@ -220,6 +223,11 @@ export const StationsAntennaTab: React.FC<Props> = ({
     return getUncalibratedStations(sortedStations);
   }, [sortedStations, catalogVersion]);
 
+  // Stations whose height measurement type (vertical vs slant) wasn't defined in RINEX and awaits user confirmation
+  const unconfirmedHeightStations = useMemo(() => {
+    return getUnconfirmedHeightTypeStations(sortedStations);
+  }, [sortedStations]);
+
   // All known antennas (Built-in NOAA ANTCAL + User-Uploaded Custom ATX)
   const allKnownAntennas = useMemo(() => {
     return getAllKnownAntennas();
@@ -305,6 +313,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
         ...editStation.antenna,
         measuredHeight: editMeasuredH,
         heightType: editHeightType,
+        heightTypeConfirmed: true,
+        heightTypeSource: 'USER',
         radius: isSlant ? editRadius : 0,
         verticalOffset: effectiveOffset,
         correctedHeight: corrected,
@@ -315,7 +325,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
 
     onUpdateStation(updated);
     setEditStation(null);
-    setUploadFeedback(`"${updated.name}" nokta özellikleri ve alet yüksekliği güncellendi.`);
+    setUploadFeedback(`"${updated.name}" nokta özellikleri, ölçü türü ve alet yüksekliği onaylandı.`);
   };
 
   /**
@@ -639,15 +649,20 @@ export const StationsAntennaTab: React.FC<Props> = ({
         );
 
         if (spp) {
-          const tm = geodeticToTM(spp.lat, spp.lon, dom);
+          // SPP solves for the L1 Antenna Phase Center (APC). Reduce strictly to physical Ground Marker!
+          const groundMarker = reduceApcEcefToGroundMarker(spp.x, spp.y, spp.z, st, 'L1');
+          const tm = geodeticToTM(groundMarker.lat, groundMarker.lon, dom);
           const nextSt: Station = {
             ...st,
-            x: spp.x,
-            y: spp.y,
-            z: spp.z,
-            lat: spp.lat,
-            lon: spp.lon,
-            h: spp.h,
+            x: groundMarker.x,
+            y: groundMarker.y,
+            z: groundMarker.z,
+            lat: groundMarker.lat,
+            lon: groundMarker.lon,
+            h: groundMarker.h,
+            groundH: groundMarker.h,
+            arpH: Number((groundMarker.h + groundMarker.hArp).toFixed(4)),
+            apcH: Number((groundMarker.h + groundMarker.hApcL3).toFixed(4)),
             projY: tm.projY,
             projX: tm.projX,
             sppApplied: true,
@@ -666,7 +681,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
       if (solvedCount > 0) {
         if (onUpdateStationsBatch) onUpdateStationsBatch(updatedMap);
         setUploadFeedback(
-          `${solvedCount} istasyon için Çoklu-GNSS Ağırlıklı En Küçük Kareler SPP başlangıç koordinatı gerçek kod gözlemlerinden hesaplandı.`
+          `${solvedCount} istasyon için WLS SPP başlangıç konumu hesaplandı ve anten yüksekliği + PCO_L1 düşülerek zemin röperine (H_zemin) indirgendi.`
         );
       } else {
         setUploadFeedback('Yüklü RINEX dosyaları veya ortak uydu efemerisleri SPP çözümü için yetersiz kaldı.');
@@ -882,7 +897,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
                 </div>
                 <p className="text-xs text-rose-800 leading-relaxed max-w-3xl">
                   Aşağıdaki istasyonların RINEX başlığında kayıtlı anten modelleri için faz merkezi ofsetleri (PCO/PCV) mutlak kalibrasyon veritabanında bulunamamıştır.
-                  Anten kalibrasyonu olmadan yapılacak baz çözümü ve ağ dengelemesi <strong>5–15 cm düşey kota hatasına</strong> yol açacağından BÖHYY &amp; IGS standartları gereğince işlem engellenmiştir.
+                  Anten kalibrasyonu olmadan yapılacak baz çözümü ve ağ dengelemesi <strong>5–15 cm düşey kota hatasına</strong> yol açacağından 3D jeodezik doğruluk standartları gereğince işlem engellenmiştir.
                 </p>
               </div>
             </div>
@@ -923,6 +938,53 @@ export const StationsAntennaTab: React.FC<Props> = ({
                   Katalogdan Ata
                 </button>
               </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Mandatory Height Measurement Type Confirmation Banner */}
+      {unconfirmedHeightStations.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 sm:p-5 text-amber-950 space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-amber-600 text-white flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-sm sm:text-base font-bold text-amber-950">
+                    ZORUNLU ONAY: {unconfirmedHeightStations.length} İstasyonun Anten Ölçü Türü RINEX Dosyasında Tanımlı Değil
+                  </h3>
+                  <span className="text-[11px] font-mono font-semibold text-amber-900">
+                    ▲ Baz Çözümü &amp; Dengeleme Kilitli
+                  </span>
+                </div>
+                <p className="text-xs text-amber-900 leading-relaxed max-w-3xl">
+                  Standart RINEX <code>ANTENNA: DELTA H/E/N</code> başlığı saha ölçüsünün <strong>Düşey (Pilye/Jalon)</strong> mi yoksa
+                  <strong> Eğik (Sehpa/Çentik)</strong> mi alındığını belirtmemektedir. Hatalı 1–3 cm düşey kaymayı önlemek için aşağıdaki noktaların ölçü türünü onaylayınız.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-amber-200 flex items-center gap-2 flex-wrap text-xs">
+            <span className="font-bold text-amber-950">Onay Bekleyen Noktalar:</span>
+            {unconfirmedHeightStations.map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => handleOpenEditModal(st)}
+                className="bg-white hover:bg-amber-100/80 border border-amber-300 px-3 py-1.5 rounded-lg text-xs font-mono font-bold text-amber-950 flex items-center gap-2 cursor-pointer transition whitespace-nowrap"
+              >
+                <span>{st.name}</span>
+                <span className="text-[11px] text-slate-600 font-sans font-normal">
+                  ({(st.antenna?.measuredHeight || 0).toFixed(3)} m)
+                </span>
+                <span className="text-[11px] text-amber-800 font-sans font-bold underline">
+                  Ölçü Türünü Seç &amp; Onayla
+                </span>
+              </button>
             ))}
           </div>
         </div>
@@ -1329,13 +1391,25 @@ export const StationsAntennaTab: React.FC<Props> = ({
 
                       {/* 8. Yükseklik Tipi */}
                       <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                          st.antenna?.heightType === 'slant'
-                            ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                            : 'bg-sky-100 text-sky-800 border border-sky-300'
-                        }`}>
-                          {st.antenna?.heightType === 'slant' ? 'Eğik (Sehpa)' : 'Düşey (Pilye)'}
-                        </span>
+                        {isStationHeightTypeConfirmed(st) ? (
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                            st.antenna?.heightType === 'slant'
+                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                              : 'bg-sky-100 text-sky-800 border border-sky-300'
+                          }`}>
+                            {st.antenna?.heightType === 'slant' ? 'Eğik (Sehpa)' : 'Düşey (Pilye)'}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditModal(st)}
+                            className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-400 cursor-pointer inline-flex items-center gap-1 transition"
+                            title="RINEX verisinde ölçü türü tanımlı değil. Onaylamak için tıklayınız."
+                          >
+                            <AlertTriangle className="w-3 h-3 text-amber-700" />
+                            <span>Onay Gerekli (Seç)</span>
+                          </button>
+                        )}
                       </td>
 
                       {/* 9. GPS Week Day */}
@@ -1465,8 +1539,20 @@ export const StationsAntennaTab: React.FC<Props> = ({
                 />
               </div>
 
+              {!isStationHeightTypeConfirmed(editStation) && (
+                <div className="p-3 bg-amber-50 border border-amber-300 rounded-lg text-[11px] text-amber-950 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    RINEX başlığında bu istasyonun anten yüksekliği ölçü türü (Düşey / Eğik) belirtilmemiştir.
+                    Lütfen aşağıdaki seçeneklerden doğru ölçü tipini seçip kaydederek onaylayınız.
+                  </span>
+                </div>
+              )}
+
               <div>
-                <label className="block text-slate-700 font-bold mb-1">Yükseklik Ölçüm Tipi</label>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Yükseklik Ölçüm Tipi <span className="text-rose-600">*</span>
+                </label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -1477,7 +1563,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
                         : 'bg-slate-50 text-slate-700 border-slate-300'
                     }`}
                   >
-                    Düşey (Pilye)
+                    Düşey (Pilye / Jalon)
                   </button>
                   <button
                     type="button"
@@ -1488,7 +1574,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
                         : 'bg-slate-50 text-slate-700 border-slate-300'
                     }`}
                   >
-                    Eğik (Sehpa / Jalon)
+                    Eğik (Sehpa / Çentik)
                   </button>
                 </div>
               </div>
@@ -1696,7 +1782,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
                 className="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold shadow-sm transition cursor-pointer flex items-center gap-1.5"
               >
                 <Save className="w-4 h-4" />
-                <span>Değişiklikleri Kaydet</span>
+                <span>{isStationHeightTypeConfirmed(editStation) ? 'Değişiklikleri Kaydet' : 'Ölçü Türünü Onayla ve Kaydet'}</span>
               </button>
             </div>
           </div>
