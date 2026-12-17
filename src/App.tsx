@@ -114,6 +114,7 @@ export default function App() {
 
   // Native GNSS Worker Engine, SP3 & Broadcast Ephemeris
   const [ephemerisMap, setEphemerisMap] = useState<Record<string, BroadcastEphemeris[]>>({});
+  const [loadedNavFiles, setLoadedNavFiles] = useState<string[]>([]);
   const [sp3Orbit, setSp3Orbit] = useState<Sp3OrbitData | null>(null);
   const [loadedSp3File, setLoadedSp3File] = useState<IgsSp3File | null>(null);
   const [ionoParams, setIonoParams] = useState<IonoParameters | undefined>(undefined);
@@ -376,6 +377,8 @@ export default function App() {
       if (totalLoadedFiles > 0 && satCount > 0) {
         setEphemerisMap(merged);
         if (latestIono) setIonoParams(latestIono);
+        const uploadedNames = Array.from(files).map((f) => f.name);
+        setLoadedNavFiles((prev) => Array.from(new Set([...prev, ...uploadedNames])));
         showToast(
           `${totalLoadedFiles} RINEX Navigasyon dosyası birleştirildi: Toplam ${satCount} GNSS uydusu aktif (GPS/GLONASS/Galileo).`
         );
@@ -387,6 +390,25 @@ export default function App() {
     }
     e.target.value = '';
   };
+
+  const handleNavFilesParsed = useCallback(
+    (
+      newSats: Record<string, BroadcastEphemeris[]>,
+      newIono?: IonoParameters,
+      fileNames: string[] = []
+    ) => {
+      if (Object.keys(newSats).length > 0) {
+        setEphemerisMap((prev) => mergeEphemerisMaps(prev, newSats));
+      }
+      if (newIono?.alpha && newIono?.beta) {
+        setIonoParams(newIono);
+      }
+      if (fileNames.length > 0) {
+        setLoadedNavFiles((prev) => Array.from(new Set([...prev, ...fileNames])));
+      }
+    },
+    []
+  );
 
   const handleSp3Loaded = (sp3Data: Sp3OrbitData) => {
     setSp3Orbit(sp3Data);
@@ -444,8 +466,8 @@ export default function App() {
               st.antenna?.measuredHeight || 0,
               cal.radius,
               effectiveOffset,
-              cal.pcoL1?.u ?? 89.35,
-              cal.pcoL2?.u ?? 117.76,
+              cal.pcoL1?.u ?? 0,
+              cal.pcoL2?.u ?? 0,
               'L3'
             );
             const baseGroundH = st.groundH ?? st.h;
@@ -464,6 +486,7 @@ export default function App() {
                 pcoL1: cal.pcoL1,
                 pcoL2: cal.pcoL2,
                 pcvZenith: cal.pcvZenith,
+                ...(cal.pcvL2Zenith ? { pcvL2Zenith: cal.pcvL2Zenith } : {}),
                 isCalibrated: true,
                 calibrationSource: match.source,
               },
@@ -496,6 +519,11 @@ export default function App() {
     setBaselines([]);
     setLoopClosures([]);
     setAdjustmentResult(null);
+    setEphemerisMap({});
+    setLoadedNavFiles([]);
+    setSp3Orbit(null);
+    setLoadedSp3File(null);
+    setIonoParams(undefined);
     setActiveTab('stations');
     showToast('Yeni proje başlatıldı. Lütfen nokta ve baz verilerini giriniz.');
   };
@@ -798,10 +826,13 @@ export default function App() {
             onClearAllStations={handleClearAllStations}
             onNavigateTab={(tab) => setActiveTab(tab as TabKey)}
             ephemerisMap={ephemerisMap}
+            loadedNavFiles={loadedNavFiles}
             sp3Orbit={sp3Orbit}
             loadedSp3File={loadedSp3File}
             ionoParams={ionoParams}
             onSp3Loaded={handleSp3Loaded}
+            onUploadNavFile={handleUploadNavFile}
+            onNavFilesParsed={handleNavFilesParsed}
           />
         )}
 

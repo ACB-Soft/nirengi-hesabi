@@ -624,25 +624,63 @@ export function enuToEcef(de: number, dn: number, du: number, latDeg: number, lo
  *   Since the notch is ABOVE the ARP, we subtract the notch offset to reach the ARP:
  *   h_arp = h_notch - notchOffset
  */
+function roundDecimalHalfUp(value: number, decimals: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const factor = Math.pow(10, decimals);
+  const eps = (value >= 0 ? 1 : -1) * 1e-9;
+  return Math.round(value * factor + eps) / factor;
+}
+
+/**
+ * Checks whether a slant antenna measurement is physically valid (s >= R when s > 0).
+ */
+export function isValidSlantAntennaHeight(
+  type: 'vertical' | 'slant',
+  measuredH: number,
+  radius: number = 0.09
+): boolean {
+  if (type === 'vertical') return measuredH >= 0;
+  if (measuredH <= 0) return true;
+  return measuredH >= Math.max(0, radius);
+}
+
+/**
+ * Computes raw unrounded ARP vertical height (meters) to preserve full precision
+ * before adding PCO offsets (prevents 0.1 mm intermediate rounding drift).
+ */
+export function calculateRawCorrectedAntennaHeight(
+  type: 'vertical' | 'slant',
+  measuredH: number,
+  radius: number = 0.09,
+  notchOffset: number = 0.0
+): number {
+  if (!Number.isFinite(measuredH) || measuredH <= 0) return 0;
+  if (type === 'vertical') {
+    return Math.max(0, measuredH);
+  }
+  const rad = Math.max(0, radius || 0);
+  const radSq = rad * rad;
+  const measSq = measuredH * measuredH;
+  if (measSq < radSq) {
+    return 0;
+  }
+  const hNotch = Math.sqrt(measSq - radSq);
+  return Math.max(0, hNotch - (notchOffset || 0));
+}
+
 export function calculateCorrectedAntennaHeight(
   type: 'vertical' | 'slant',
   measuredH: number,
   radius: number = 0.09,
   notchOffset: number = 0.0
 ): number {
-  if (type === 'vertical') {
-    return Math.max(0, Number(measuredH.toFixed(4)));
-  }
-  const radSq = radius * radius;
-  const measSq = measuredH * measuredH;
-  const hNotch = measSq >= radSq ? Math.sqrt(measSq - radSq) : measuredH;
-  // Subtract notch offset to reach the ARP reference plane
-  const hArp = Math.max(0, hNotch - (notchOffset || 0));
-  return Number(hArp.toFixed(4));
+  const hArpRaw = calculateRawCorrectedAntennaHeight(type, measuredH, radius, notchOffset);
+  return roundDecimalHalfUp(hArpRaw, 4);
 }
 
 export interface AntennaPhaseCenterResult {
   hArp: number; // Pure vertical height of ARP above ground marker (m)
+  isSlantValid: boolean; // False if slant length s < R
   pcoL1_Up_mm: number; // PCO Up for L1 (G01) in mm
   pcoL2_Up_mm: number; // PCO Up for L2 (G02) in mm
   pcoL3_Up_mm: number; // PCO Up for Ionosphere-Free LC (L3) in mm
@@ -660,12 +698,13 @@ export interface AntennaPhaseCenterResult {
  * Computes Antenna Reference Point (ARP) and Antenna Phase Center (APC) heights above ground marker
  * conforming strictly to IGS ANTEX 1.4 Section 3:
  * "mean phase center position = ARP (antenna reference point) position + phase center offset vector (North, East, Up)"
- * 
+ *
  * - L1 (G01): h_apc(L1) = h_arp + PCO_Up(L1)
  * - L2 (G02): h_apc(L2) = h_arp + PCO_Up(L2)
  * - L3 (LC / Ionosphere-Free):
- *   c1 = f1^2 / (f1^2 - f2^2) = 2.545728
- *   c2 = f2^2 / (f1^2 - f2^2) = 1.545728
+ *   f1 = 1575.42 MHz, f2 = 1227.60 MHz
+ *   c1 = f1^2 / (f1^2 - f2^2)
+ *   c2 = f2^2 / (f1^2 - f2^2)
  *   PCO_Up(L3) = c1 * PCO_Up(L1) - c2 * PCO_Up(L2)
  *   h_apc(L3) = h_arp + PCO_Up(L3)
  */
@@ -674,25 +713,33 @@ export function calculateAntennaPhaseCenterHeight(
   measuredH: number,
   radius: number = 0.09,
   notchOffset: number = 0.0,
-  pcoL1_Up_mm: number = 89.35,
-  pcoL2_Up_mm: number = 117.76,
+  pcoL1_Up_mm: number = 0,
+  pcoL2_Up_mm: number = 0,
   freq: 'L1' | 'L2' | 'L3' = 'L3'
 ): AntennaPhaseCenterResult {
-  const hArp = calculateCorrectedAntennaHeight(type, measuredH, radius, notchOffset);
+  const isSlantValid = isValidSlantAntennaHeight(type, measuredH, radius);
+  const hArpRaw = calculateRawCorrectedAntennaHeight(type, measuredH, radius, notchOffset);
+  const hArp = roundDecimalHalfUp(hArpRaw, 4);
 
-  // Exact IGS GPS dual-frequency Ionosphere-Free combination coefficients:
-  // f1 = 1575.42 MHz, f2 = 1227.60 MHz
-  const c1 = 2.545728;
-  const c2 = 1.545728;
-  const pcoL3_Up_mm = c1 * pcoL1_Up_mm - c2 * pcoL2_Up_mm;
+  // Exact GPS L1/L2 dual-frequency Ionosphere-Free combination coefficients:
+  const f1Sq = 1575.42 * 1575.42;
+  const f2Sq = 1227.60 * 1227.60;
+  const c1 = f1Sq / (f1Sq - f2Sq);
+  const c2 = f2Sq / (f1Sq - f2Sq);
+  const pcoL3_Up_mm_raw = c1 * pcoL1_Up_mm - c2 * pcoL2_Up_mm;
 
-  const pcoL1_Up_m = Number((pcoL1_Up_mm / 1000.0).toFixed(5));
-  const pcoL2_Up_m = Number((pcoL2_Up_mm / 1000.0).toFixed(5));
-  const pcoL3_Up_m = Number((pcoL3_Up_mm / 1000.0).toFixed(5));
+  const pcoL1_Up_m_raw = pcoL1_Up_mm / 1000.0;
+  const pcoL2_Up_m_raw = pcoL2_Up_mm / 1000.0;
+  const pcoL3_Up_m_raw = pcoL3_Up_mm_raw / 1000.0;
 
-  const hApcL1 = Number((hArp + pcoL1_Up_m).toFixed(4));
-  const hApcL2 = Number((hArp + pcoL2_Up_m).toFixed(4));
-  const hApcL3 = Number((hArp + pcoL3_Up_m).toFixed(4));
+  // Add unrounded PCO (m) to unrounded h_ARP to avoid 0.1 mm intermediate truncation bias
+  const hApcL1 = roundDecimalHalfUp(hArpRaw + pcoL1_Up_m_raw, 4);
+  const hApcL2 = roundDecimalHalfUp(hArpRaw + pcoL2_Up_m_raw, 4);
+  const hApcL3 = roundDecimalHalfUp(hArpRaw + pcoL3_Up_m_raw, 4);
+
+  const pcoL1_Up_m = roundDecimalHalfUp(pcoL1_Up_m_raw, 5);
+  const pcoL2_Up_m = roundDecimalHalfUp(pcoL2_Up_m_raw, 5);
+  const pcoL3_Up_m = roundDecimalHalfUp(pcoL3_Up_m_raw, 5);
 
   let pcoUpM = pcoL3_Up_m;
   let hApc = hApcL3;
@@ -706,9 +753,10 @@ export function calculateAntennaPhaseCenterHeight(
 
   return {
     hArp,
+    isSlantValid,
     pcoL1_Up_mm,
     pcoL2_Up_mm,
-    pcoL3_Up_mm: Number(pcoL3_Up_mm.toFixed(2)),
+    pcoL3_Up_mm: roundDecimalHalfUp(pcoL3_Up_mm_raw, 2),
     pcoL1_Up_m,
     pcoL2_Up_m,
     pcoL3_Up_m,
@@ -744,7 +792,7 @@ export function reduceApcEcefToGroundMarker(
   const apcGeo = ecefToGeodetic(apcX, apcY, apcZ);
   const ant = station.antenna;
   const isSlant = ant?.heightType === 'slant';
-  const hArp = calculateCorrectedAntennaHeight(
+  const hArp = calculateRawCorrectedAntennaHeight(
     ant?.heightType || 'vertical',
     ant?.measuredHeight || 0,
     ant?.radius || 0.08,
@@ -755,8 +803,10 @@ export function reduceApcEcefToGroundMarker(
 
   const p1 = ant?.pcoL1 || { n: 0, e: 0, u: 0 };
   const p2 = ant?.pcoL2 || { n: 0, e: 0, u: 0 };
-  const c1 = 2.545728;
-  const c2 = 1.545728;
+  const f1Sq = 1575.42 * 1575.42;
+  const f2Sq = 1227.60 * 1227.60;
+  const c1 = f1Sq / (f1Sq - f2Sq);
+  const c2 = f2Sq / (f1Sq - f2Sq);
 
   let pcoE_m = p1.e * 1e-3;
   let pcoN_m = p1.n * 1e-3;

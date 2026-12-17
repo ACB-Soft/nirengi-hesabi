@@ -23,6 +23,7 @@ import { QcSkyplotTab } from './QcSkyplotTab';
 import {
   calculateCorrectedAntennaHeight,
   calculateAntennaPhaseCenterHeight,
+  isValidSlantAntennaHeight,
   parseRinexHeader,
   parseAntexFile,
   getGpsWeekDay,
@@ -41,6 +42,8 @@ import {
   IonoParameters,
   Sp3OrbitData,
   parseFullSp3File,
+  parseRinexNavDetailed,
+  mergeEphemerisMaps,
 } from '../utils/rinexNavParser';
 import { runSppForStation } from '../utils/gnssSpp';
 import {
@@ -54,7 +57,7 @@ import {
   parseFullRinexObservations,
   createStationFromSummary,
 } from '../utils/rinexStreamParser';
-import { saveRinexFileToOpfs, getCachedFilesRecord } from '../utils/opfsStorage';
+import { saveRinexFileToOpfs, getCachedFilesRecord, loadRinexFileFromOpfs } from '../utils/opfsStorage';
 import {
   parseAntexContent,
   saveMultipleCustomAntennas,
@@ -118,11 +121,17 @@ interface Props {
   onClearAllStations: () => void;
   onNavigateTab?: (tab: string) => void;
   ephemerisMap?: Record<string, BroadcastEphemeris[]>;
+  loadedNavFiles?: string[];
   sp3Orbit?: Sp3OrbitData | null;
   loadedSp3File?: IgsSp3File | null;
   ionoParams?: IonoParameters;
   onSp3Loaded?: (sp3Data: Sp3OrbitData) => void;
   onUploadNavFile?: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onNavFilesParsed?: (
+    satellites: Record<string, BroadcastEphemeris[]>,
+    iono?: IonoParameters,
+    fileNames?: string[]
+  ) => void;
 }
 
 export const StationsAntennaTab: React.FC<Props> = ({
@@ -141,11 +150,13 @@ export const StationsAntennaTab: React.FC<Props> = ({
   onClearAllStations,
   onNavigateTab,
   ephemerisMap = {},
+  loadedNavFiles = [],
   sp3Orbit = null,
   loadedSp3File: parentLoadedSp3File = null,
   ionoParams,
   onSp3Loaded,
-  onUploadNavFile,
+  onUploadNavFile: _onUploadNavFile,
+  onNavFilesParsed,
 }) => {
   const [isConfigOpen, setIsConfigOpen] = useState(false);
   const [isQcModalOpen, setIsQcModalOpen] = useState(false);
@@ -183,6 +194,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
   const [editHeightType, setEditHeightType] = useState<AntennaHeightType>('vertical');
   const [editRadius, setEditRadius] = useState<number>(0.09);
   const [editOffset, setEditOffset] = useState<number>(0);
+  const [editDeltaN, setEditDeltaN] = useState<number>(0);
+  const [editDeltaE, setEditDeltaE] = useState<number>(0);
 
   // Dedicated Antenna Selection Modal State (from NOAA catalog)
   const [isAntennaModalOpen, setIsAntennaModalOpen] = useState(false);
@@ -195,6 +208,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
   const [localLoadedSp3File, setLocalLoadedSp3File] = useState<IgsSp3File | null>(null);
   const loadedSp3File = parentLoadedSp3File ?? localLoadedSp3File;
   const [isRunningSpp, setIsRunningSpp] = useState(false);
+  const [isUploadingRinex, setIsUploadingRinex] = useState(false);
+  const lastAutoSppSigRef = React.useRef<string>('');
 
   // Detect earliest observation date from all loaded stations
   const earliestObsDateStr = useMemo(() => {
@@ -288,6 +303,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
     setEditHeightType(st.antenna?.heightType || 'vertical');
     setEditRadius(st.antenna?.radius || 0.09);
     setEditOffset(st.antenna?.verticalOffset || 0);
+    setEditDeltaN(st.antenna?.deltaN || 0);
+    setEditDeltaE(st.antenna?.deltaE || 0);
   };
 
   /**
@@ -295,6 +312,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
    */
   const handleSaveEditModal = () => {
     if (!editStation) return;
+    if (!isValidSlantAntennaHeight(editHeightType, editMeasuredH, editRadius)) return;
 
     const isSlant = editHeightType === 'slant';
     const effectiveOffset = isSlant ? editOffset : 0;
@@ -305,8 +323,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
       effectiveOffset
     );
 
-    const pcoL1_u = editStation.antenna?.pcoL1?.u ?? 89.35;
-    const pcoL2_u = editStation.antenna?.pcoL2?.u ?? 117.76;
+    const pcoL1_u = editStation.antenna?.pcoL1?.u ?? 0;
+    const pcoL2_u = editStation.antenna?.pcoL2?.u ?? 0;
     const apcCalc = calculateAntennaPhaseCenterHeight(
       editHeightType,
       editMeasuredH,
@@ -332,6 +350,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
         heightTypeSource: 'USER',
         radius: isSlant ? editRadius : 0,
         verticalOffset: effectiveOffset,
+        deltaN: editDeltaN,
+        deltaE: editDeltaE,
         correctedHeight: corrected,
         heightSource: 'USER',
         isUserEdited: true,
@@ -344,84 +364,109 @@ export const StationsAntennaTab: React.FC<Props> = ({
   };
 
   /**
-   * Generalized RINEX File Upload (High-Performance Chunk Streaming & OPFS)
+   * Generalized RINEX File Upload (.o/.obs observation + .n/.g/.p navigation)
    */
   const processRinexFiles = async (files: FileList | File[], forcedType?: 'GROUND' | 'CORS') => {
     const selectedFiles = Array.from(files);
     if (selectedFiles.length === 0) return;
 
+    setIsUploadingRinex(true);
     let importedCount = 0;
     let skippedCount = 0;
-    let navSkippedCount = 0;
+    let navImportedCount = 0;
     const importedNames: string[] = [];
+    const navFileNames: string[] = [];
+    let batchNavMap: Record<string, BroadcastEphemeris[]> = {};
+    let batchIono: IonoParameters | undefined;
     const workingStations: Record<string, Station> = { ...stations };
-    const validRinexRegex = /\.(obs|rnx|crx|nav|\d{2}[ogn]|[ogn])$/i;
+    const validRinexRegex = /\.(obs|rnx|crx|nav|\d{2}[ognpl]|[ognpl])$/i;
+    const explicitNavExtRegex = /\.(nav|\d{2}[gnpl]|[gnpl])$/i;
 
-    for (let i = 0; i < selectedFiles.length; i++) {
-      const file = selectedFiles[i];
-      const nameLower = file.name.toLowerCase();
+    try {
+      for (let i = 0; i < selectedFiles.length; i++) {
+        const file = selectedFiles[i];
+        const nameLower = file.name.toLowerCase();
 
-      if (!validRinexRegex.test(nameLower)) {
-        skippedCount++;
-        continue;
-      }
-
-      try {
-        const summary = await parseRinexFile(file, dom);
-        if (summary) {
-          if (summary.metadata.fileType === 'NAVIGATION') {
-            navSkippedCount++;
-            continue;
-          }
-
-          importedCount++;
-          // Save to local OPFS in background without blocking
-          saveRinexFileToOpfs(file).catch(() => {});
-
-          const existingStn = Object.values(workingStations).find(
-            (s) => s.name.toUpperCase() === summary.metadata.markerName.toUpperCase()
-          );
-
-          const finalStation = createStationFromSummary(summary, {
-            dom,
-            forcedType,
-            existingStation: existingStn,
-          });
-
-          workingStations[finalStation.id] = finalStation;
-          onAddStation(finalStation);
-          importedNames.push(finalStation.name);
-
-          if (selectedFiles.length === 1) {
-            const matched = matchAntennaInNoaaCatalog(finalStation.antenna?.model || '');
-            setUploadFeedback(
-              `RINEX verisi (${file.name}) aktarıldı: "${finalStation.name}" [${(forcedType || summary.detectedPointType) === 'CORS' ? 'TUSAGA Sabit' : 'Dengelenecek Ara Nokta'}] eklendi. ${
-                matched
-                  ? `[Anten: ${matched.displayName}]`
-                  : `[Anten: ${finalStation.antenna?.model || '-'}]`
-              }`
-            );
-          }
+        if (!validRinexRegex.test(nameLower)) {
+          skippedCount++;
+          continue;
         }
-      } catch (err) {
-        console.error('RINEX parsing error for:', file.name, err);
-      }
-    }
 
-    if (importedNames.length > 1) {
-      setUploadFeedback(
-        `${importedCount} adet RINEX verisi başarıyla aktarıldı: ${importedNames.join(', ')}${
-          navSkippedCount > 0 ? ` (${navSkippedCount} navigasyon dosyası atlandı)` : ''
-        }.`
-      );
-    } else if (importedNames.length === 1 && selectedFiles.length > 1) {
-      setUploadFeedback(
-        `RINEX verisi aktarıldı: ${importedNames[0]}${
-          navSkippedCount > 0 ? ` (${navSkippedCount} navigasyon dosyası atlandı)` : ''
-        }${skippedCount > 0 ? ` (${skippedCount} geçersiz dosya atlandı)` : ''}.`
-      );
-    } else if (skippedCount > 0 && importedCount === 0) {
-      setUploadFeedback(`Yalnızca sonu .o, .rnx, .crx veya .obs olan RINEX gözlem dosyaları istasyon olarak aktarılır.`);
+        try {
+          // Handle RINEX Navigation (.n, .g, .p, .l, .nav, .XXn, .XXg) directly
+          if (explicitNavExtRegex.test(nameLower)) {
+            const navText = await file.text();
+            const detailed = parseRinexNavDetailed(navText);
+            if (Object.keys(detailed.satellites).length > 0) {
+              batchNavMap = mergeEphemerisMaps(batchNavMap, detailed.satellites);
+              if (detailed.iono?.alpha && detailed.iono?.beta) {
+                batchIono = detailed.iono;
+              }
+              navImportedCount++;
+              navFileNames.push(file.name);
+              continue;
+            }
+          }
+
+          const summary = await parseRinexFile(file, dom);
+          if (summary) {
+            if (summary.metadata.fileType === 'NAVIGATION') {
+              const navText = await file.text();
+              const detailed = parseRinexNavDetailed(navText);
+              if (Object.keys(detailed.satellites).length > 0) {
+                batchNavMap = mergeEphemerisMaps(batchNavMap, detailed.satellites);
+              }
+              if (detailed.iono?.alpha && detailed.iono?.beta) {
+                batchIono = detailed.iono;
+              }
+              navImportedCount++;
+              navFileNames.push(file.name);
+              continue;
+            }
+
+            importedCount++;
+            await saveRinexFileToOpfs(file).catch(() => {});
+
+            const existingStn = Object.values(workingStations).find(
+              (s) => s.name.toUpperCase() === summary.metadata.markerName.toUpperCase()
+            );
+
+            const finalStation = createStationFromSummary(summary, {
+              dom,
+              forcedType,
+              existingStation: existingStn,
+            });
+
+            workingStations[finalStation.id] = finalStation;
+            onAddStation(finalStation);
+            importedNames.push(finalStation.name);
+          }
+        } catch (err) {
+          console.error('RINEX parsing error for:', file.name, err);
+        }
+      }
+
+      if (navImportedCount > 0 && onNavFilesParsed) {
+        onNavFilesParsed(batchNavMap, batchIono, navFileNames);
+      }
+
+      const navSatTotal = Object.keys(batchNavMap).length;
+      const parts: string[] = [];
+      if (importedNames.length > 0) {
+        parts.push(`${importedCount} gözlem dosyası (${importedNames.join(', ')})`);
+      }
+      if (navImportedCount > 0) {
+        parts.push(`${navImportedCount} navigasyon dosyası (${navFileNames.join(', ')}, ${navSatTotal} uydu)`);
+      }
+
+      if (parts.length > 0) {
+        const extraSkipped = skippedCount > 0 ? ` (${skippedCount} geçersiz dosya atlandı)` : '';
+        setUploadFeedback(`RINEX aktarımı tamamlandı: ${parts.join(' + ')} eklendi${extraSkipped}.`);
+      } else if (skippedCount > 0) {
+        setUploadFeedback('Geçerli .o, .g, .n (veya .obs, .rnx, .nav) RINEX dosyası seçiniz.');
+      }
+    } finally {
+      setIsUploadingRinex(false);
     }
   };
 
@@ -519,8 +564,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
           st.antenna?.measuredHeight || 0,
           calMatch.radius,
           effectiveOffset,
-          calMatch.pcoL1?.u ?? 89.35,
-          calMatch.pcoL2?.u ?? 117.76,
+          calMatch.pcoL1?.u ?? 0,
+          calMatch.pcoL2?.u ?? 0,
           'L3'
         );
         const baseGroundH = st.groundH ?? st.h;
@@ -539,6 +584,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
             pcoL1: calMatch.pcoL1,
             pcoL2: calMatch.pcoL2,
             pcvZenith: calMatch.pcvZenith,
+            ...(calMatch.pcvL2Zenith ? { pcvL2Zenith: calMatch.pcvL2Zenith } : {}),
             isCalibrated: true,
             calibrationSource: 'CUSTOM_ATX',
           },
@@ -569,8 +615,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
             st.antenna?.measuredHeight || 0,
             cal.radius,
             effectiveOffset,
-            cal.pcoL1?.u ?? 89.35,
-            cal.pcoL2?.u ?? 117.76,
+            cal.pcoL1?.u ?? 0,
+            cal.pcoL2?.u ?? 0,
             'L3'
           );
           const baseGroundH = st.groundH ?? st.h;
@@ -589,6 +635,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
               pcoL1: cal.pcoL1,
               pcoL2: cal.pcoL2,
               pcvZenith: cal.pcvZenith,
+              ...(cal.pcvL2Zenith ? { pcvL2Zenith: cal.pcvL2Zenith } : {}),
               isCalibrated: true,
               calibrationSource: matchRes.source,
             },
@@ -665,9 +712,12 @@ export const StationsAntennaTab: React.FC<Props> = ({
   /**
    * Computes Weighted Least-Squares Multi-GNSS SPP initial coordinates from real RINEX files
    */
-  const handleRunBatchSpp = async () => {
-    if (!sp3Orbit) {
-      setUploadFeedback('SPP ve baz çözümü için önce yalnızca IGS Hassas Yörünge (.SP3) dosyası yükleyiniz.');
+  const handleRunBatchSpp = async (autoTriggered = false) => {
+    const hasNav = Object.keys(ephemerisMap).length > 0;
+    if (!sp3Orbit && !hasNav) {
+      if (!autoTriggered) {
+        setUploadFeedback('SPP çözümü için önce .n / .g (RINEX Navigasyon) veya .SP3 yörünge dosyası yükleyiniz.');
+      }
       return;
     }
 
@@ -679,7 +729,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
 
       for (const st of Object.values(stations)) {
         const fileKey = st.opfsFileName || st.occupation?.fileName;
-        const file = fileKey ? cachedFiles[fileKey] : undefined;
+        const file = fileKey ? cachedFiles[fileKey] || (await loadRinexFileFromOpfs(fileKey)) : null;
         if (!file) continue;
 
         const obs = await parseFullRinexObservations(file);
@@ -695,8 +745,9 @@ export const StationsAntennaTab: React.FC<Props> = ({
         );
 
         if (spp) {
-          // SPP solves for the L1 Antenna Phase Center (APC). Reduce strictly to physical Ground Marker!
-          const groundMarker = reduceApcEcefToGroundMarker(spp.x, spp.y, spp.z, st, 'L1');
+          // SPP solves at LC APC when dual-freq pseudoranges are present, else L1 APC. Reduce to physical Ground Marker.
+          const bandForSpp = st.occupation?.hasDualFreq ? 'L3' : 'L1';
+          const groundMarker = reduceApcEcefToGroundMarker(spp.x, spp.y, spp.z, st, bandForSpp);
           const tm = geodeticToTM(groundMarker.lat, groundMarker.lon, dom);
           const nextSt: Station = {
             ...st,
@@ -727,9 +778,9 @@ export const StationsAntennaTab: React.FC<Props> = ({
       if (solvedCount > 0) {
         if (onUpdateStationsBatch) onUpdateStationsBatch(updatedMap);
         setUploadFeedback(
-          `${solvedCount} istasyon için WLS SPP başlangıç konumu hesaplandı ve anten yüksekliği + PCO_L1 düşülerek zemin röperine (H_zemin) indirgendi.`
+          `${autoTriggered ? 'Tüm veriler hazır olduğu için otomatik SPP tamamlandı' : 'WLS SPP başlangıç konumu hesaplandı'}: ${solvedCount} istasyonun gerçek elipsoidal kotu (Z) ve koordinatları güncellendi.`
         );
-      } else {
+      } else if (!autoTriggered) {
         setUploadFeedback('Yüklü RINEX dosyaları veya ortak uydu efemerisleri SPP çözümü için yetersiz kaldı.');
       }
     } catch (err: any) {
@@ -738,6 +789,35 @@ export const StationsAntennaTab: React.FC<Props> = ({
       setIsRunningSpp(false);
     }
   };
+
+  // Automatically trigger SPP once observation (.o), broadcast nav (.n/.g), and .SP3 data are all ready
+  const obsStationKeys = useMemo(
+    () =>
+      Object.values(stations)
+        .filter((s) => s.hasRealObsData || !!(s.opfsFileName || s.occupation?.fileName))
+        .map((s) => `${s.id}:${s.opfsFileName || s.occupation?.fileName || ''}`)
+        .sort(),
+    [stations]
+  );
+  const navSatCount = Object.keys(ephemerisMap).length;
+  const sp3SigKey = sp3Orbit
+    ? `${loadedSp3File?.fileName || 'sp3'}:${loadedSp3File?.epochCount || 0}`
+    : '';
+
+  useEffect(() => {
+    if (obsStationKeys.length === 0) {
+      lastAutoSppSigRef.current = '';
+      return;
+    }
+    if (isUploadingRinex || isRunningSpp) return;
+    if (navSatCount === 0 || !sp3Orbit) return;
+
+    const sig = `${obsStationKeys.join('|')}__NAV:${navSatCount}:${loadedNavFiles.length}__SP3:${sp3SigKey}`;
+    if (sig === lastAutoSppSigRef.current) return;
+
+    lastAutoSppSigRef.current = sig;
+    void handleRunBatchSpp(true);
+  }, [isUploadingRinex, isRunningSpp, obsStationKeys, navSatCount, loadedNavFiles.length, sp3Orbit, sp3SigKey]);
 
 
 
@@ -763,8 +843,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
       effectiveOffset
     );
 
-    const pcoL1_u = ant.pcoL1?.u ?? 89.35;
-    const pcoL2_u = ant.pcoL2?.u ?? 117.76;
+    const pcoL1_u = ant.pcoL1?.u ?? 0;
+    const pcoL2_u = ant.pcoL2?.u ?? 0;
     const apcCalc = calculateAntennaPhaseCenterHeight(
       targetSt.antenna?.heightType || 'vertical',
       targetSt.antenna?.measuredHeight || 0,
@@ -790,6 +870,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
         pcoL1: ant.pcoL1,
         pcoL2: ant.pcoL2,
         pcvZenith: ant.pcvZenith,
+        ...(ant.pcvL2Zenith ? { pcvL2Zenith: ant.pcvL2Zenith } : {}),
         isCalibrated: true,
         calibrationSource: getCustomAntennaCatalog().some((c) => c.model.trim().toUpperCase() === ant.model.trim().toUpperCase())
           ? 'CUSTOM_ATX'
@@ -1089,7 +1170,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
             <div>
               <h3 className="text-xs font-bold text-slate-900">Dengelenecek Noktalar (Rover)</h3>
               <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
-                Bilinmeyen ve koordinatları aranacak arazi noktalarına ait RINEX verileri.
+                Arazi noktalarına ait <code>.o</code> (gözlem) ile <code>.g, .n</code> (navigasyon) RINEX verilerini birlikte seçebilirsiniz.
               </p>
             </div>
           </div>
@@ -1097,11 +1178,11 @@ export const StationsAntennaTab: React.FC<Props> = ({
           <div className="pt-3 mt-3 border-t border-slate-100">
             <label className="w-full py-2 px-3 text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white rounded-lg shadow-xs transition cursor-pointer flex items-center justify-center gap-2 text-center">
               <Upload className="w-3.5 h-3.5" />
-              <span>Rover RINEX Yükle</span>
+              <span>Rover RINEX (.o, .g, .n) Yükle</span>
               <input
                 type="file"
                 multiple
-                accept=".o,.g,.n,.24o,.25o,.26o,.27o,.28o,.29o,.30o,.rnx,.crx,.obs,.nav"
+                accept=".o,.g,.n,.p,.l,.20o,.20g,.20n,.20p,.21o,.21g,.21n,.21p,.22o,.22g,.22n,.22p,.23o,.23g,.23n,.23p,.24o,.24g,.24n,.24p,.25o,.25g,.25n,.25p,.26o,.26g,.26n,.26p,.27o,.27g,.27n,.27p,.28o,.28g,.28n,.28p,.29o,.29g,.29n,.29p,.30o,.30g,.30n,.30p,.rnx,.crx,.obs,.nav"
                 onChange={handleRoverUpload}
                 className="hidden"
               />
@@ -1123,7 +1204,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
             <div>
               <h3 className="text-xs font-bold text-slate-900">TUSAGA Sabit Noktaları (Base)</h3>
               <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
-                TUSAGA-Aktif portalından indirilen sabit CORS istasyonlarına ait RINEX verileri.
+                Sabit CORS istasyonlarına ait <code>.o</code> (gözlem) ile <code>.g, .n</code> (navigasyon) RINEX dosyalarını yükleyiniz.
               </p>
             </div>
           </div>
@@ -1131,11 +1212,11 @@ export const StationsAntennaTab: React.FC<Props> = ({
           <div className="pt-3 mt-3 border-t border-slate-100">
             <label className="w-full py-2 px-3 text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg shadow-xs transition cursor-pointer flex items-center justify-center gap-2 text-center">
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>TUSAGA RINEX Yükle</span>
+              <span>TUSAGA RINEX (.o, .g, .n) Yükle</span>
               <input
                 type="file"
                 multiple
-                accept=".o,.g,.n,.24o,.25o,.26o,.27o,.28o,.29o,.30o,.rnx,.crx,.obs,.nav"
+                accept=".o,.g,.n,.p,.l,.20o,.20g,.20n,.20p,.21o,.21g,.21n,.21p,.22o,.22g,.22n,.22p,.23o,.23g,.23n,.23p,.24o,.24g,.24n,.24p,.25o,.25g,.25n,.25p,.26o,.26g,.26n,.26p,.27o,.27g,.27n,.27p,.28o,.28g,.28n,.28p,.29o,.29g,.29n,.29p,.30o,.30g,.30n,.30p,.rnx,.crx,.obs,.nav"
                 onChange={handleTusagaUpload}
                 className="hidden"
               />
@@ -1143,7 +1224,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Card 3: IGS Hassas Yörünge (.SP3) — Yalnızca .SP3 */}
+        {/* Card 3: IGS Hassas Yörünge (.SP3) */}
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-col justify-between hover:border-amber-300 transition">
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -1151,6 +1232,20 @@ export const StationsAntennaTab: React.FC<Props> = ({
                 3
               </span>
               <div className="flex items-center gap-1">
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                    navSatCount > 0
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      : 'bg-slate-50 text-slate-600 border-slate-200'
+                  }`}
+                  title={loadedNavFiles.length > 0 ? loadedNavFiles.join(', ') : 'RINEX Navigasyon (.n / .g)'}
+                >
+                  {navSatCount > 0
+                    ? loadedNavFiles.length > 0
+                      ? `NAV (${loadedNavFiles.length} dosya · ${navSatCount} SV)`
+                      : `NAV (${navSatCount} SV)`
+                    : '.g/.n Bekleniyor'}
+                </span>
                 <span
                   className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                     loadedSp3File
@@ -1169,10 +1264,10 @@ export const StationsAntennaTab: React.FC<Props> = ({
               </div>
               <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
                 {loadedSp3File
-                  ? `${loadedSp3File.fileName} aktif (${loadedSp3File.epochCount} epok, 10-pt Lagrange).`
+                  ? `${loadedSp3File.fileName} aktif. ${navSatCount > 0 && obsStationKeys.length > 0 ? 'Tüm veriler hazır, SPP otomatik uygulanır.' : 'Otomatik SPP için .o ve .g/.n verilerini yükleyiniz.'}`
                   : igsOrbitInfo
-                  ? `Hafta: ${igsOrbitInfo.gpsWeek}-${igsOrbitInfo.dayOfWeek} (DOY ${igsOrbitInfo.doy}). Yalnızca .SP3 hassas yörünge kabul edilir.`
-                  : 'Çift fark baz çözümü için yalnızca IGS hassas yörünge (.SP3 / .sp3.gz) dosyası yükleyiniz.'}
+                  ? `Hafta: ${igsOrbitInfo.gpsWeek}-${igsOrbitInfo.dayOfWeek} (DOY ${igsOrbitInfo.doy}). .o, .g, .n ve .SP3 yüklendiğinde SPP otomatik başlar.`
+                  : 'Otomatik SPP ve baz çözümü için IGS hassas yörünge (.SP3 / .sp3.gz) dosyasını yükleyiniz.'}
               </p>
             </div>
           </div>
@@ -1212,30 +1307,30 @@ export const StationsAntennaTab: React.FC<Props> = ({
           <div className="space-y-1">
             <h3 className="text-base font-bold text-slate-800">Yüklü Nokta ve RINEX Verisi Bulunmuyor</h3>
             <p className="text-xs text-slate-500 max-w-xl mx-auto leading-relaxed">
-              Ölçülerinize ait <code>.o, .g, .n</code> veya <code>.obs</code> uzantılı RINEX gözlem ve navigasyon dosyalarını 
-              yukarıdaki <strong>Rover RINEX Yükle</strong> veya <strong>TUSAGA RINEX Yükle</strong> butonlarından ekleyiniz.
+              Ölçülerinize ait <code>.o, .g, .n</code> (gözlem ve navigasyon) dosyalarını yukarıdaki{' '}
+              <strong>Rover RINEX (.o, .g, .n) Yükle</strong> veya <strong>TUSAGA RINEX (.o, .g, .n) Yükle</strong> butonlarından topluca seçip aktarabilirsiniz. Ardından <code>.SP3</code> yüklendiğinde SPP çözümü otomatik başlatılır.
             </p>
           </div>
 
           <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
             <label className="px-5 py-2.5 text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white rounded-xl shadow-xs transition cursor-pointer inline-flex items-center gap-2">
               <Upload className="w-4 h-4" />
-              <span>Dengelenecek Rover Yükle</span>
+              <span>Rover RINEX (.o, .g, .n) Yükle</span>
               <input
                 type="file"
                 multiple
-                accept=".o,.g,.n,.24o,.25o,.26o,.27o,.28o,.29o,.30o,.rnx,.crx,.obs,.nav"
+                accept=".o,.g,.n,.p,.l,.20o,.20g,.20n,.20p,.21o,.21g,.21n,.21p,.22o,.22g,.22n,.22p,.23o,.23g,.23n,.23p,.24o,.24g,.24n,.24p,.25o,.25g,.25n,.25p,.26o,.26g,.26n,.26p,.27o,.27g,.27n,.27p,.28o,.28g,.28n,.28p,.29o,.29g,.29n,.29p,.30o,.30g,.30n,.30p,.rnx,.crx,.obs,.nav"
                 onChange={handleRoverUpload}
                 className="hidden"
               />
             </label>
             <label className="px-5 py-2.5 text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl shadow-xs transition cursor-pointer inline-flex items-center gap-2">
               <ShieldCheck className="w-4 h-4" />
-              <span>TUSAGA Sabit Yükle</span>
+              <span>TUSAGA RINEX (.o, .g, .n) Yükle</span>
               <input
                 type="file"
                 multiple
-                accept=".o,.g,.n,.24o,.25o,.26o,.27o,.28o,.29o,.30o,.rnx,.crx,.obs,.nav"
+                accept=".o,.g,.n,.p,.l,.20o,.20g,.20n,.20p,.21o,.21g,.21n,.21p,.22o,.22g,.22n,.22p,.23o,.23g,.23n,.23p,.24o,.24g,.24n,.24p,.25o,.25g,.25n,.25p,.26o,.26g,.26n,.26p,.27o,.27g,.27n,.27p,.28o,.28g,.28n,.28p,.29o,.29g,.29n,.29p,.30o,.30g,.30n,.30p,.rnx,.crx,.obs,.nav"
                 onChange={handleTusagaUpload}
                 className="hidden"
               />
@@ -1256,7 +1351,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
             <div className="flex items-center gap-3 text-xs text-slate-500 font-medium flex-wrap">
               <button
                 type="button"
-                onClick={handleRunBatchSpp}
+                onClick={() => void handleRunBatchSpp(false)}
                 disabled={isRunningSpp}
                 className="px-3 py-1.5 text-[11px] font-bold bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-300 rounded-lg transition cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                 title="Gerçek RINEX kod ölçümlerinden WLS SPP ile yaklaşık ECEF ve TM başlangıç koordinatı hesapla"
@@ -1582,6 +1677,18 @@ export const StationsAntennaTab: React.FC<Props> = ({
                 />
               </div>
 
+              {editStation.antenna?.heightTypeSource === 'RINEX_COMMENT' && (
+                <div className="p-2.5 bg-sky-50 border border-sky-200 rounded-lg text-[11px] text-sky-900 flex items-start gap-2">
+                  <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <span className="font-semibold">Ölçü tipi RINEX başlığından otomatik okundu: </span>
+                    <span className="font-mono text-[10px] break-all">
+                      {editStation.antenna?.heightTypeEvidence || (editStation.antenna?.heightType === 'slant' ? 'Eğik' : 'Düşey')}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               {!isStationHeightTypeConfirmed(editStation) && (
                 <div className="p-3 bg-amber-50 border border-amber-300 rounded-lg text-[11px] text-amber-950 flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
@@ -1623,7 +1730,9 @@ export const StationsAntennaTab: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold mb-1">Ölçülen Alet Yüksekliği (m)</label>
+                <label className="block text-slate-700 font-bold mb-1">
+                  {editHeightType === 'slant' ? 'Ölçülen Eğik Alet Yüksekliği s (m)' : 'Ölçülen Düşey Alet Yüksekliği (m)'}
+                </label>
                 <input
                   type="number"
                   step="0.001"
@@ -1666,16 +1775,55 @@ export const StationsAntennaTab: React.FC<Props> = ({
                       editHeightType === 'vertical' ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed' : 'bg-white border-slate-300'
                     }`}
                   />
-                  {editHeightType === 'vertical' && (
-                    <span className="text-[10px] text-slate-400 mt-0.5 block">Düşeyde h_ARP = h_ölçü</span>
-                  )}
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">
+                    {editHeightType === 'vertical'
+                      ? 'Düşeyde h_ARP = h_ölçü'
+                      : 'Pozitif: çentik ARP düzleminin üzerinde'}
+                  </span>
+                </div>
+              </div>
+
+              {editHeightType === 'slant' && editMeasuredH > 0 && !isValidSlantAntennaHeight(editHeightType, editMeasuredH, editRadius) && (
+                <div className="p-2.5 bg-rose-50 border border-rose-300 rounded-lg text-[11px] text-rose-900 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>
+                    Geçersiz eğik ölçü: Eğik uzunluk s ({editMeasuredH.toFixed(4)} m), anten yarıçapından R ({editRadius.toFixed(4)} m) küçük olamaz.
+                  </span>
+                </div>
+              )}
+
+              {editHeightType === 'slant' && editStation.antenna?.calibrationSource === 'CUSTOM_ATX' && (
+                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[10px] text-amber-900">
+                  Not: IGS ANTEX (.atx) dosyaları fiziksel anten yarıçapı (R) ve çentik ofseti (Δh) içermez. Eğik ölçümde alıcı kataloğundaki gerçek R ve Δh değerlerini giriniz.
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div>
+                  <label className="block text-slate-600 font-medium mb-1">Kuzey Eksantrisitesi ΔN (m)</label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    value={editDeltaN}
+                    onChange={(e) => setEditDeltaN(parseFloat(e.target.value) || 0)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 font-medium mb-1">Doğu Eksantrisitesi ΔE (m)</label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    value={editDeltaE}
+                    onChange={(e) => setEditDeltaE(parseFloat(e.target.value) || 0)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono bg-white"
+                  />
                 </div>
               </div>
 
               {/* Antenna Calibration Status in Edit Modal */}
               {(() => {
                 const isCalibrated = isStationAntennaCalibrated(editStation);
-                const matchResult = findAntennaInCatalog(editStation.antenna?.model || editStation.antenna?.rawRinexModel || '');
 
                 return (
                   <div className={`p-3.5 rounded-xl border space-y-2 ${
@@ -1728,7 +1876,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
                       <span>Model: <strong className="text-slate-900">{editStation.antenna?.model || 'Tanımsız'}</strong></span>
                       {isCalibrated && (
                         <span>
-                          PCO Up: <strong>L1: +{(editStation.antenna?.pcoL1?.u ?? 0).toFixed(1)} / L2: +{(editStation.antenna?.pcoL2?.u ?? 0).toFixed(1)} mm</strong>
+                          PCO Up: <strong>L1: {(editStation.antenna?.pcoL1?.u ?? 0) >= 0 ? '+' : ''}{(editStation.antenna?.pcoL1?.u ?? 0).toFixed(1)} / L2: {(editStation.antenna?.pcoL2?.u ?? 0) >= 0 ? '+' : ''}{(editStation.antenna?.pcoL2?.u ?? 0).toFixed(1)} mm</strong>
                         </span>
                       )}
                     </div>
@@ -1739,29 +1887,36 @@ export const StationsAntennaTab: React.FC<Props> = ({
               {/* Calculated ARP & APC Height Preview strictly conforming to IGS ANTEX 1.4 Section 3 */}
               {(() => {
                 const isSlant = editHeightType === 'slant';
-                const pcoL1_u = editStation?.antenna?.pcoL1?.u ?? 89.35;
-                const pcoL2_u = editStation?.antenna?.pcoL2?.u ?? 117.76;
+                const p1 = editStation?.antenna?.pcoL1 || { n: 0, e: 0, u: 0 };
+                const p2 = editStation?.antenna?.pcoL2 || { n: 0, e: 0, u: 0 };
                 const apcCalc = calculateAntennaPhaseCenterHeight(
                   editHeightType,
                   editMeasuredH,
                   editRadius,
                   isSlant ? editOffset : 0,
-                  pcoL1_u,
-                  pcoL2_u,
+                  p1.u,
+                  p2.u,
                   'L3'
                 );
+                const f1Sq = 1575.42 * 1575.42;
+                const f2Sq = 1227.60 * 1227.60;
+                const c1 = f1Sq / (f1Sq - f2Sq);
+                const c2 = f2Sq / (f1Sq - f2Sq);
+                const pcoL3_N = c1 * p1.n - c2 * p2.n;
+                const pcoL3_E = c1 * p1.e - c2 * p2.e;
+                const fmtSigned = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`;
 
                 return (
                   <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
                     <div className="flex items-center justify-between pb-2 border-b border-slate-200">
                       <div>
-                        <span className="font-bold text-slate-800 block">1. Dik ARP Yüksekliği (h_ARP):</span>
+                        <span className="font-bold text-slate-800 block">1. Düşey ARP Yüksekliği (h_ARP):</span>
                         <span className="text-[10px] text-slate-500 font-mono">
-                          {isSlant ? '√(s² - R²) - Δh_çentik' : 'Doğrudan Düşey Jalon/Pilye'}
+                          {isSlant ? '√(s² - R²) - Δh_çentik' : 'Doğrudan Düşey (Pilye / Jalon)'}
                         </span>
                       </div>
                       <span className="font-mono text-sm font-extrabold text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-200">
-                        {apcCalc.hArp.toFixed(4)} m
+                        {apcCalc.isSlantValid ? `${apcCalc.hArp.toFixed(4)} m` : 'Geçersiz (s < R)'}
                       </span>
                     </div>
 
@@ -1771,39 +1926,39 @@ export const StationsAntennaTab: React.FC<Props> = ({
                       </div>
 
                       {/* L1 (G01) */}
-                      <div className="flex items-center justify-between pl-2 font-mono">
+                      <div className="flex items-center justify-between pl-2 font-mono gap-2">
                         <span className="text-slate-600 font-sans">
-                          • L1 (G01) [PCO Up: +{apcCalc.pcoL1_Up_mm.toFixed(1)} mm]:
+                          • L1 (G01) [PCO N/E/Up: {fmtSigned(p1.n)} / {fmtSigned(p1.e)} / {fmtSigned(apcCalc.pcoL1_Up_mm)} mm]:
                         </span>
-                        <span className="font-bold text-sky-800">
+                        <span className="font-bold text-sky-800 shrink-0">
                           {apcCalc.hApcL1.toFixed(4)} m
                         </span>
                       </div>
 
                       {/* L2 (G02) */}
-                      <div className="flex items-center justify-between pl-2 font-mono">
+                      <div className="flex items-center justify-between pl-2 font-mono gap-2">
                         <span className="text-slate-600 font-sans">
-                          • L2 (G02) [PCO Up: +{apcCalc.pcoL2_Up_mm.toFixed(1)} mm]:
+                          • L2 (G02) [PCO N/E/Up: {fmtSigned(p2.n)} / {fmtSigned(p2.e)} / {fmtSigned(apcCalc.pcoL2_Up_mm)} mm]:
                         </span>
-                        <span className="font-bold text-indigo-800">
+                        <span className="font-bold text-indigo-800 shrink-0">
                           {apcCalc.hApcL2.toFixed(4)} m
                         </span>
                       </div>
 
                       {/* L3 / LC Ionosphere-Free */}
-                      <div className="flex items-center justify-between pl-2 font-mono bg-emerald-50/80 p-1.5 rounded border border-emerald-200">
+                      <div className="flex items-center justify-between pl-2 font-mono bg-emerald-50/80 p-1.5 rounded border border-emerald-200 gap-2">
                         <span className="text-emerald-900 font-sans font-semibold">
-                          • LC / L3 (İyonosfersiz) [PCO: +{apcCalc.pcoL3_Up_mm.toFixed(1)} mm]:
+                          • LC / L3 (İyonosfersiz) [PCO N/E/Up: {fmtSigned(pcoL3_N)} / {fmtSigned(pcoL3_E)} / {fmtSigned(apcCalc.pcoL3_Up_mm)} mm]:
                         </span>
-                        <span className="font-bold text-emerald-800 text-xs">
+                        <span className="font-bold text-emerald-800 text-xs shrink-0">
                           {apcCalc.hApcL3.toFixed(4)} m
                         </span>
                       </div>
                     </div>
 
                     <p className="text-[10px] text-slate-500 leading-tight pt-1 border-t border-slate-200">
-                      * <strong>IGS ANTEX 1.4 (Bölüm 3)</strong> standardına göre ortalama faz merkezi konumu: 
-                      <span className="font-mono text-purple-700"> r_APC = r_ARP + PCO</span> (Kuzey, Doğu, Yukarı) bağıntısıyla hesaplanır.
+                      * <strong>IGS ANTEX 1.4 (Bölüm 3)</strong> standardına göre ortalama faz merkezi konumu:
+                      <span className="font-mono text-purple-700"> r_APC = r_ARP + PCO</span> (Kuzey, Doğu, Yukarı) ve varsa yatay eksantrisite (<span className="font-mono">ΔN={editDeltaN.toFixed(3)} m, ΔE={editDeltaE.toFixed(3)} m</span>) ile hesaplanır.
                     </p>
                   </div>
                 );
@@ -1822,7 +1977,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handleSaveEditModal}
-                className="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold shadow-sm transition cursor-pointer flex items-center gap-1.5"
+                disabled={!isValidSlantAntennaHeight(editHeightType, editMeasuredH, editRadius)}
+                className="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold shadow-sm transition cursor-pointer flex items-center gap-1.5"
               >
                 <Save className="w-4 h-4" />
                 <span>{isStationHeightTypeConfirmed(editStation) ? 'Değişiklikleri Kaydet' : 'Ölçü Türünü Onayla ve Kaydet'}</span>

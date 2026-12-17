@@ -169,47 +169,47 @@ export function detectAntennaHeightTypeFromText(rawText: string): 'vertical' | '
     .trim();
 
   // Explicit conversion note: raw slant already reduced to vertical ARP in DELTA H/E/N
-  if (/(?:REDUCED|CONVERTED|TRANSFORMED|INDIRGENMIS|CEVRILMIS)\s+TO\s+(?:TRUE\s+)?(?:VERTICAL|VERT|ARP)\b/.test(spaced)) {
+  if (/(?:ALREADY\s+)?(?:REDUCED|CONVERTED|TRANSFORMED|INDIRGENMIS|CEVRILMIS)\s+TO\s+(?:TRUE\s+)?(?:VERTICAL|VERT|ARP)\b/.test(spaced)) {
     return 'vertical';
   }
 
-  // Strict single-letter height type declarations (e.g., "HEIGHT TYPE: S", "ANT HT: 1.850 (V)")
+  // Strict single-letter height type declarations (e.g., "HEIGHT TYPE: S", "ANT HT: 1.850 (V)", "HGT TYPE: S")
   if (
-    /(?:HEIGHT|HT|MEAS(?:UREMENT|URED)?|OLCU|YUKSEKLIK)\s*(?:TYPE|MODE|METHOD|KIND|TURU|TUR|TIPI|TIP)?\s*(?::|=|\bIS\b|\bWAS\b)\s*S\b/.test(
+    /(?:HEIGHT|HGT|HT|ANTHT|MEAS(?:UREMENT|URED)?|OLCU|YUKSEKLIK)\s*(?:TYPE|MODE|METHOD|KIND|REF|TURU|TUR|TIPI|TIP)?\s*(?::|=|\bIS\b|\bWAS\b)\s*S\b/.test(
       upper
     ) ||
-    /(?:HEIGHT|HT|DELTA\s*H|YUKSEKLIK|OLCU|\d+\.\d+\s*M?)\s*\(\s*S\s*\)/.test(upper)
+    /(?:HEIGHT|HGT|HT|DELTA\s*H|YUKSEKLIK|OLCU|\d+\.\d+\s*M?)\s*\(\s*S\s*\)/.test(upper)
   ) {
     return 'slant';
   }
   if (
-    /(?:HEIGHT|HT|MEAS(?:UREMENT|URED)?|OLCU|YUKSEKLIK)\s*(?:TYPE|MODE|METHOD|KIND|TURU|TUR|TIPI|TIP)?\s*(?::|=|\bIS\b|\bWAS\b)\s*V\b/.test(
+    /(?:HEIGHT|HGT|HT|ANTHT|MEAS(?:UREMENT|URED)?|OLCU|YUKSEKLIK)\s*(?:TYPE|MODE|METHOD|KIND|REF|TURU|TUR|TIPI|TIP)?\s*(?::|=|\bIS\b|\bWAS\b)\s*V\b/.test(
       upper
     ) ||
-    /(?:HEIGHT|HT|DELTA\s*H|YUKSEKLIK|OLCU|\d+\.\d+\s*M?)\s*\(\s*V\s*\)/.test(upper)
+    /(?:HEIGHT|HGT|HT|DELTA\s*H|YUKSEKLIK|OLCU|\d+\.\d+\s*M?)\s*\(\s*V\s*\)/.test(upper)
   ) {
     return 'vertical';
   }
 
   // Explicit key-value height/measurement type keywords
   if (
-    /\b(?:HEIGHT|HT|ANT(?:ENNA)?\s*(?:HEIGHT|HT)?|MEAS(?:URE(?:D|MENT)?)?|OLCU|YUKSEKLIK)\s*(?:TYPE|MODE|METHOD|KIND|TURU|TUR|TIPI|TIP)\s*(?:IS|WAS)?\s*(?:SLANT|SLANTED|SLANTING|SLHT|SHMP|EGIK|EGIMLI|CENTIK|SEHPA)\b/.test(
+    /\b(?:HEIGHT|HGT|HT|ANTHT|ANT(?:ENNA)?\s*(?:HEIGHT|HGT|HT)?|MEAS(?:URE(?:D|MENT)?)?|OLCU|YUKSEKLIK)\s*(?:TYPE|MODE|METHOD|KIND|REF|TURU|TUR|TIPI|TIP)\s*(?:IS|WAS)?\s*(?:SLANT|SLANTED|SLANTING|SLHT|SHMP|RIM|OUTER\s+RIM|GROOVE|EGIK|EGIMLI|CENTIK|SEHPA)\b/.test(
       spaced
     )
   ) {
     return 'slant';
   }
   if (
-    /\b(?:HEIGHT|HT|ANT(?:ENNA)?\s*(?:HEIGHT|HT)?|MEAS(?:URE(?:D|MENT)?)?|OLCU|YUKSEKLIK)\s*(?:TYPE|MODE|METHOD|KIND|TURU|TUR|TIPI|TIP)\s*(?:IS|WAS)?\s*(?:TRUE\s+VERTICAL|VERTICAL|VERT|ORTHO(?:METRIC)?|POLE|PILLAR|PILYE|JALON|DUSEY|DIK|DIRECT|ARP|BAP|BAM)\b/.test(
+    /\b(?:HEIGHT|HGT|HT|ANTHT|ANT(?:ENNA)?\s*(?:HEIGHT|HGT|HT)?|MEAS(?:URE(?:D|MENT)?)?|OLCU|YUKSEKLIK)\s*(?:TYPE|MODE|METHOD|KIND|REF|TURU|TUR|TIPI|TIP)\s*(?:IS|WAS)?\s*(?:TRUE\s+VERTICAL|VERTICAL|VERT|ORTHO(?:METRIC)?|POLE|PILLAR|PILYE|JALON|DUSEY|DIK|DIRECT|ARP|BAP|BAM)\b/.test(
       spaced
     )
   ) {
     return 'vertical';
   }
 
-  // Unambiguous slant indicators
+  // Unambiguous slant indicators (Trimble SHMP/Bumper/Lever, Leica Outer/Measuring Rim, CHC/Topcon Notch)
   if (
-    /\b(?:SLANT|SLANTED|SLANTING|SLANTHEIGHT|SLHT|SHMP|BUMPER|RUBBER\s+RING|MEASUR(?:ING|E)\s+(?:LINE|RING|PLATE|EDGE)|TO\s+(?:THE\s+)?(?:EDGE|OUTER\s+EDGE|NOTCH|SHMP|BUMPER)|TOP\s+OF\s+NOTCH|NOTCH|HEIGHT\s+HOOK|HORIZ(?:ONTAL)?\s+HOOK|TAPE\s+HOOK|EXTENSION\s+LEVER|LEVER\s+OF|EGIK|EGIMLI|CENTIK)\b/.test(
+    /\b(?:SLANT|SLANTED|SLANTING|SLANTHEIGHT|SLHT|SHMP|BUMPER|RUBBER\s+RING|MEASUR(?:ING|E)\s+(?:LINE|RING|PLATE|EDGE|RIM)|OUTER\s+RIM|OUTSIDE\s+RIM|OUTSIDE\s+EDGE|ANTENNA\s+RIM|GROOVE|TO\s+(?:THE\s+)?(?:EDGE|OUTER\s+EDGE|NOTCH|SHMP|BUMPER|RIM)|TOP\s+OF\s+NOTCH|NOTCH|HEIGHT\s+HOOK|HORIZ(?:ONTAL)?\s+HOOK|TAPE\s+HOOK|EXTENSION\s+LEVER|LEVER\s+OF|EGIK|EGIMLI|CENTIK)\b/.test(
       spaced
     )
   ) {
@@ -218,7 +218,7 @@ export function detectAntennaHeightTypeFromText(rawText: string): 'vertical' | '
 
   // Unambiguous vertical / ARP / pole / bottom-of-mount indicators
   if (
-    /\b(?:TRUE\s+VERTICAL|TRUEVERTICAL|VERTICAL|VERTICALHEIGHT|VERT|ORTHO(?:METRIC)?|BOTTOM\s+OF\s+(?:THE\s+)?(?:ANTENNA|ANT|MOUNT|MOUNTING|RECEIVER|SENSOR|POLE)|BASE\s+OF\s+(?:THE\s+)?ANTENNA|ANTENNA\s+(?:BASE|BOTTOM|MOUNT)|ANTENNA\s+REFERENCE\s+POINT|TO\s+(?:THE\s+)?(?:ARP|BAP|BAM|BOTTOM)|AT\s+(?:THE\s+)?ARP|POLE\s+HEIGHT|POLE|PILLAR|PILYE|JALON|DUSEY|DIRECT\s+HEIGHT)\b/.test(
+    /\b(?:TRUE\s+VERTICAL|TRUEVERTICAL|VERTICAL|VERTICALHEIGHT|VERT|ORTHO(?:METRIC)?|BOTTOM\s+OF\s+(?:THE\s+)?(?:ANTENNA|ANT|MOUNT|MOUNTING|RECEIVER|SENSOR|POLE|QUICK\s+RELEASE)|BASE\s+OF\s+(?:THE\s+)?ANTENNA|ANTENNA\s+(?:BASE|BOTTOM|MOUNT)|ANTENNA\s+REFERENCE\s+POINT|TO\s+(?:THE\s+)?(?:ARP|BAP|BAM|BOTTOM)|AT\s+(?:THE\s+)?ARP|(?:RANGE|PRISM|SURVEY|GPS|GNSS)?\s*POLE\s+HEIGHT|RANGE\s+POLE|PRISM\s+POLE|SURVEY\s+POLE|PILLAR|PILYE|JALON|DUSEY|DIRECT\s+HEIGHT)\b/.test(
       spaced
     )
   ) {
@@ -226,16 +226,16 @@ export function detectAntennaHeightTypeFromText(rawText: string): 'vertical' | '
   }
 
   // Contextual indicators requiring height/measurement wording on the same line
-  const hasHeightContext = /\b(?:ANT|ANTENNA|HEIGHT|HT|MEAS|MEASURED|DELTA\s*H|OLCU|YUKSEKLIK|TURU|MODE|METHOD)\b/.test(
+  const hasHeightContext = /\b(?:ANT|ANTENNA|HEIGHT|HGT|HT|ANTHT|MEAS|MEASURED|DELTA\s*H|OLCU|YUKSEKLIK|TURU|MODE|METHOD)\b/.test(
     spaced
   );
   if (hasHeightContext) {
-    if (/\b(?:SEHPA|HOOK)\b/.test(spaced)) {
+    if (/\b(?:SEHPA|HOOK|RIM)\b/.test(spaced)) {
       return 'slant';
     }
     if (
-      /\bDIK\b/.test(spaced) ||
-      (/(?:MEASURED|MEAS|HEIGHT|HT|TO|FROM|ABOVE|TYPE|REF)\b.*\b(?:ARP|BAP|BAM)\b/.test(spaced) &&
+      /\b(?:DIK|POLE)\b/.test(spaced) ||
+      (/(?:MEASURED|MEAS|HEIGHT|HGT|HT|TO|FROM|ABOVE|TYPE|REF)\b.*\b(?:ARP|BAP|BAM)\b/.test(spaced) &&
         !/\b(?:OFFSET|PCO|PCV|ANTEX)\b/.test(spaced)) ||
       /(?:MEASURED|MEAS|TO|FROM)\s+.*?\b(?:L1\s+)?PHASE\s+CENT(?:ER|RE)\b/.test(spaced)
     ) {
@@ -300,6 +300,8 @@ export function parseRinexHeaderMetadata(
   let deltaN = 0;
   let detectedHeightType: 'vertical' | 'slant' | undefined;
   let heightTypeSource: 'RINEX_COMMENT' | 'UNSPECIFIED' = 'UNSPECIFIED';
+  let heightTypeEvidence: string | undefined;
+  let hasReducedToArpNote = false;
   let firstObsTime: string | undefined;
   let lastObsTime: string | undefined;
   let intervalSec: number | undefined;
@@ -329,7 +331,7 @@ export function parseRinexHeaderMetadata(
 
         const typeChar = data.substring(20, 21).trim().toUpperCase();
         if (typeChar === 'O') fileType = 'OBSERVATION';
-        else if (typeChar === 'N' || typeChar === 'G' || typeChar === 'H' || typeChar === 'P') fileType = 'NAVIGATION';
+        else if (typeChar === 'N' || typeChar === 'G' || typeChar === 'H' || typeChar === 'P' || typeChar === 'L') fileType = 'NAVIGATION';
         else if (typeChar === 'M') fileType = 'METEOROLOGICAL';
         else fileType = 'UNKNOWN';
 
@@ -393,9 +395,10 @@ export function parseRinexHeaderMetadata(
         const trailingText = data.replace(/^[\s+\-.0-9eEdD]+/, '').trim();
         if (trailingText) {
           const inlineType = detectAntennaHeightTypeFromText(trailingText);
-          if (inlineType) {
+          if (inlineType && !hasReducedToArpNote) {
             detectedHeightType = inlineType;
             heightTypeSource = 'RINEX_COMMENT';
+            heightTypeEvidence = `${data.trim()} [ANTENNA: DELTA H/E/N]`;
           }
         }
         break;
@@ -480,10 +483,20 @@ export function parseRinexHeaderMetadata(
       case 'COMMENT': {
         const trimmedComment = data.trim();
         if (trimmedComment) commentLines.push(trimmedComment);
+        const upperComment = normalizeRinexTextAsciiUpper(data);
+        const isReducedNote = /(?:ALREADY\s+)?(?:REDUCED|CONVERTED|TRANSFORMED|INDIRGENMIS|CEVRILMIS)\s+TO\s+(?:TRUE\s+)?(?:VERTICAL|VERT|ARP)\b/.test(upperComment);
         const detected = detectAntennaHeightTypeFromText(data);
         if (detected) {
-          detectedHeightType = detected;
-          heightTypeSource = 'RINEX_COMMENT';
+          if (isReducedNote) {
+            hasReducedToArpNote = true;
+            detectedHeightType = 'vertical';
+            heightTypeSource = 'RINEX_COMMENT';
+            heightTypeEvidence = trimmedComment;
+          } else if (!hasReducedToArpNote) {
+            detectedHeightType = detected;
+            heightTypeSource = 'RINEX_COMMENT';
+            heightTypeEvidence = trimmedComment;
+          }
         }
         break;
       }
@@ -491,12 +504,13 @@ export function parseRinexHeaderMetadata(
       default: {
         if (
           label.includes('COMMENT') ||
-          /ANT.*(?:HEIGHT|MEAS|TYPE|METHOD)|HEIGHT.*(?:TYPE|MODE|METHOD)/.test(label)
+          /ANT.*(?:HEIGHT|HGT|MEAS|TYPE|METHOD)|HEIGHT.*(?:TYPE|MODE|METHOD)/.test(label)
         ) {
           const detected = detectAntennaHeightTypeFromText(`${label} ${data}`);
-          if (detected) {
+          if (detected && !hasReducedToArpNote) {
             detectedHeightType = detected;
             heightTypeSource = 'RINEX_COMMENT';
+            heightTypeEvidence = `${data.trim()} [${label}]`;
           }
         }
         break;
@@ -507,10 +521,12 @@ export function parseRinexHeaderMetadata(
   // Fallback for multi-line split COMMENT headers (e.g. method label on line 1, target on line 2)
   if (heightTypeSource === 'UNSPECIFIED' && commentLines.length > 1) {
     for (let k = 0; k < commentLines.length - 1; k++) {
-      const pairDetected = detectAntennaHeightTypeFromText(`${commentLines[k]} ${commentLines[k + 1]}`);
+      const combined = `${commentLines[k]} ${commentLines[k + 1]}`;
+      const pairDetected = detectAntennaHeightTypeFromText(combined);
       if (pairDetected) {
         detectedHeightType = pairDetected;
         heightTypeSource = 'RINEX_COMMENT';
+        heightTypeEvidence = combined;
         break;
       }
     }
@@ -560,6 +576,7 @@ export function parseRinexHeaderMetadata(
     deltaN,
     detectedHeightType,
     heightTypeSource,
+    heightTypeEvidence,
     firstObsTime,
     lastObsTime,
     intervalSec,
@@ -1437,6 +1454,7 @@ export function createStationFromSummary(
   const pcoL1 = matched ? matched.pcoL1 : { n: 0, e: 0, u: 0 };
   const pcoL2 = matched ? matched.pcoL2 : { n: 0, e: 0, u: 0 };
   const pcvZenith = matched ? matched.pcvZenith : [0, 0, 0, 0, 0, 0, 0];
+  const pcvL2Zenith = matched?.pcvL2Zenith;
 
   const existingAnt = options.existingStation?.antenna;
   const isUserEdited = existingAnt?.isUserEdited || (existingAnt?.measuredHeight !== undefined && existingAnt.measuredHeight > 0 && metadata.deltaH === 0);
@@ -1457,6 +1475,9 @@ export function createStationFromSummary(
     : hasExplicitCommentType || isZeroCorsArp
     ? 'RINEX_COMMENT'
     : 'UNSPECIFIED';
+  const heightTypeEvidence = existingConfirmed
+    ? existingAnt?.heightTypeEvidence
+    : metadata.heightTypeEvidence || (isZeroCorsArp ? 'Sabit CORS istasyonu (Delta H = 0.000 m ARP)' : undefined);
 
   const measuredHeight = isUserEdited && existingAnt ? existingAnt.measuredHeight : metadata.deltaH;
   const radius = isUserEdited && existingAnt?.radius !== undefined ? existingAnt.radius : (matched ? (matched.radius || 0.08) : 0.08);
@@ -1465,8 +1486,10 @@ export function createStationFromSummary(
   const correctedHeight = calculateCorrectedAntennaHeight(heightType, measuredHeight, radius, effectiveOffset);
   const heightSource: 'USER' | 'RINEX' = isUserEdited ? 'USER' : (metadata.deltaH > 0 ? 'RINEX' : 'USER');
 
-  const c1 = 2.545728;
-  const c2 = 1.545728;
+  const f1Sq = 1575.42 * 1575.42;
+  const f2Sq = 1227.60 * 1227.60;
+  const c1 = f1Sq / (f1Sq - f2Sq);
+  const c2 = f2Sq / (f1Sq - f2Sq);
   const pcoL3_U_m = (c1 * (pcoL1?.u ?? 0) - c2 * (pcoL2?.u ?? 0)) * 1e-3;
   const groundH = geodeticApprox.h;
   const arpH = Number((groundH + correctedHeight).toFixed(4));
@@ -1493,6 +1516,7 @@ export function createStationFromSummary(
       heightType,
       heightTypeConfirmed,
       heightTypeSource,
+      heightTypeEvidence,
       measuredHeight,
       radius,
       verticalOffset: effectiveOffset,
@@ -1504,6 +1528,7 @@ export function createStationFromSummary(
       pcoL1,
       pcoL2,
       pcvZenith,
+      ...(pcvL2Zenith ? { pcvL2Zenith } : {}),
       isCalibrated,
       calibrationSource: matchResult ? matchResult.source : undefined,
       rawRinexModel: metadata.antennaType || '',

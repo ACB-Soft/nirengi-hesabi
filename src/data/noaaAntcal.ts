@@ -17,7 +17,8 @@ export interface NoaaAntennaCalibration {
   verticalOffset: number; // Nominal ARP offset in meters
   pcoL1: { n: number; e: number; u: number }; // Phase Center Offset (mm) for L1 (G01)
   pcoL2: { n: number; e: number; u: number }; // Phase Center Offset (mm) for L2 (G02)
-  pcvZenith: number[];    // PCV variation array (mm) at zenith angles [0°, 15°, 30°, 45°, 60°, 75°, 90°]
+  pcvZenith: number[];    // L1 PCV variation array (mm) uniformly spanning 0° to 90° zenith angle
+  pcvL2Zenith?: number[]; // L2 PCV variation array (mm) uniformly spanning 0° to 90° zenith angle
 }
 
 export const NOAA_ANTCAL_CATALOG: NoaaAntennaCalibration[] = [

@@ -196,8 +196,12 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
 
     const pcvZenith =
       parsedPcv.length >= 2
-        ? parsedPcv.slice(0, 7)
+        ? parsedPcv
         : [...DEFAULT_PCV];
+
+    const existingAnt = editingOriginalKey
+      ? allAntennas.find((a) => a.model.trim().toUpperCase() === editingOriginalKey.trim().toUpperCase())
+      : undefined;
 
     const record: NoaaAntennaCalibration = {
       model: formattedModel,
@@ -218,6 +222,7 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
         u: parseNum(formState.l2u, 0),
       },
       pcvZenith,
+      ...(existingAnt?.pcvL2Zenith ? { pcvL2Zenith: existingAnt.pcvL2Zenith } : {}),
     };
 
     saveOrUpdateAntennaInCatalog(record, editingOriginalKey || undefined);
@@ -244,18 +249,15 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
   };
 
   const handleAtxFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
+    const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (selectedFiles.length === 0) return;
 
     let totalParsed: NoaaAntennaCalibration[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const text = await files[i].text();
+    for (let i = 0; i < selectedFiles.length; i++) {
+      const text = await selectedFiles[i].text();
       const parsed = parseAntexContent(text);
       totalParsed = totalParsed.concat(parsed);
-    }
-
-    if (atxInputRef.current) {
-      atxInputRef.current.value = '';
     }
 
     if (totalParsed.length === 0) {

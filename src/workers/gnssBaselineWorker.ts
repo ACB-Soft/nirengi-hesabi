@@ -31,7 +31,7 @@ import {
 import { SppSolution, runSppForStation } from '../utils/gnssSpp';
 import { loadRinexFileFromOpfs } from '../utils/opfsStorage';
 import {
-  calculateCorrectedAntennaHeight,
+  calculateRawCorrectedAntennaHeight,
   computeSolidEarthTideEcef,
   degToRad,
   ecefToGeodetic,
@@ -122,11 +122,12 @@ function computeStationApcEcef(
   f2Hz = 1227.60e6
 ): [number, number, number] {
   const ant = station.antenna;
-  const hArp = calculateCorrectedAntennaHeight(
+  const isSlant = ant?.heightType === 'slant';
+  const hArp = calculateRawCorrectedAntennaHeight(
     ant?.heightType || 'vertical',
     ant?.measuredHeight || 0,
     ant?.radius || 0.08,
-    ant?.verticalOffset || 0
+    isSlant ? (ant?.verticalOffset || 0) : 0
   );
   const dE = ant?.deltaE || 0;
   const dN = ant?.deltaN || 0;
@@ -325,7 +326,7 @@ function alignCommonEpochs(
 
 /**
  * Computes exact ground marker position from SPP Antenna Phase Center (APC) position
- * by subtracting the vertical/slant antenna height, ARP offset, and L1 PCO.
+ * by subtracting the vertical/slant antenna height, ARP offset, and matching LC/L1 PCO.
  */
 function computeStationMarkerFromSpp(
   spp: SppSolution,
@@ -333,18 +334,30 @@ function computeStationMarkerFromSpp(
 ): [number, number, number] {
   const geo = ecefToGeodetic(spp.x, spp.y, spp.z);
   const ant = station.antenna;
-  const hArp = calculateCorrectedAntennaHeight(
+  const isSlant = ant?.heightType === 'slant';
+  const hArp = calculateRawCorrectedAntennaHeight(
     ant?.heightType || 'vertical',
     ant?.measuredHeight || 0,
     ant?.radius || 0.08,
-    ant?.verticalOffset || 0
+    isSlant ? (ant?.verticalOffset || 0) : 0
   );
   const dE = ant?.deltaE || 0;
   const dN = ant?.deltaN || 0;
   const p1 = ant?.pcoL1 || { n: 0, e: 0, u: 0 };
-  const pcoE_m = p1.e * 1e-3;
-  const pcoN_m = p1.n * 1e-3;
-  const pcoU_m = p1.u * 1e-3;
+  const p2 = ant?.pcoL2 || { n: 0, e: 0, u: 0 };
+  const useLcPco = Boolean(station.occupation?.hasDualFreq);
+  let pcoE_m = p1.e * 1e-3;
+  let pcoN_m = p1.n * 1e-3;
+  let pcoU_m = p1.u * 1e-3;
+  if (useLcPco) {
+    const f1Sq = 1575.42 * 1575.42;
+    const f2Sq = 1227.60 * 1227.60;
+    const c1 = f1Sq / (f1Sq - f2Sq);
+    const c2 = f2Sq / (f1Sq - f2Sq);
+    pcoE_m = (c1 * p1.e - c2 * p2.e) * 1e-3;
+    pcoN_m = (c1 * p1.n - c2 * p2.n) * 1e-3;
+    pcoU_m = (c1 * p1.u - c2 * p2.u) * 1e-3;
+  }
 
   const ecefDelta = enuToEcef(dE + pcoE_m, dN + pcoN_m, hArp + pcoU_m, geo.lat, geo.lon);
   return [
@@ -876,11 +889,20 @@ export async function solveNativeBaselineAsync(
           const ionoFrom2 = ionoFrom1 * (kScale2 / kScale1);
           const ionoTo2 = ionoTo1 * (kScale2 / kScale1);
 
-          const modCode2From = topoFrom2.range + pcvFrom1 + SPEED_OF_LIGHT * (clkFrom - orbFrom.dts) + tropoFrom + ionoFrom2;
-          const modCode2To = topoTo2.range + pcvTo1 + SPEED_OF_LIGHT * (clkTo - orbTo.dts) + tropoTo + ionoTo2;
+          const pcvFrom2 = interpolateAntexPcvMeters(
+            fromStn.antenna?.pcvL2Zenith ?? fromStn.antenna?.pcvZenith,
+            topoFrom2.elDeg
+          );
+          const pcvTo2 = interpolateAntexPcvMeters(
+            toStn.antenna?.pcvL2Zenith ?? toStn.antenna?.pcvZenith,
+            topoTo2.elDeg
+          );
 
-          const modPhase2From = topoFrom2.range + pcvFrom1 + SPEED_OF_LIGHT * (clkFrom - orbFrom.dts) + tropoFrom - ionoFrom2;
-          const modPhase2To = topoTo2.range + pcvTo1 + SPEED_OF_LIGHT * (clkTo - orbTo.dts) + tropoTo - ionoTo2;
+          const modCode2From = topoFrom2.range + pcvFrom2 + SPEED_OF_LIGHT * (clkFrom - orbFrom.dts) + tropoFrom + ionoFrom2;
+          const modCode2To = topoTo2.range + pcvTo2 + SPEED_OF_LIGHT * (clkTo - orbTo.dts) + tropoTo + ionoTo2;
+
+          const modPhase2From = topoFrom2.range + pcvFrom2 + SPEED_OF_LIGHT * (clkFrom - orbFrom.dts) + tropoFrom - ionoFrom2;
+          const modPhase2To = topoTo2.range + pcvTo2 + SPEED_OF_LIGHT * (clkTo - orbTo.dts) + tropoTo - ionoTo2;
 
           sdPhase2 = (mTo.l2 * freqInfo.lam2 - modPhase2To) - (mFrom.l2 * freqInfo.lam2 - modPhase2From);
           if (mFrom.c2 !== undefined && mTo.c2 !== undefined) {

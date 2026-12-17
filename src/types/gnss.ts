@@ -46,6 +46,7 @@ export interface AntennaData {
   heightType: AntennaHeightType;
   heightTypeConfirmed?: boolean; // True when explicitly specified in RINEX comments or confirmed by user
   heightTypeSource?: 'RINEX_COMMENT' | 'USER' | 'UNSPECIFIED';
+  heightTypeEvidence?: string; // Exact RINEX header line that determined heightType
   measuredHeight: number; // meters
   radius: number; // meters (for slant calculation)
   verticalOffset: number; // meters
@@ -56,7 +57,8 @@ export interface AntennaData {
   deltaN?: number; // North eccentricity from marker to ARP (m)
   pcoL1: { n: number; e: number; u: number }; // Phase Center Offset (mm)
   pcoL2: { n: number; e: number; u: number }; // Phase Center Offset (mm)
-  pcvZenith: number[]; // PCV variations (mm)
+  pcvZenith: number[]; // L1 PCV variations (mm)
+  pcvL2Zenith?: number[]; // L2 PCV variations (mm)
   isCalibrated?: boolean; // True if calibrated via NOAA/IGS or user-uploaded ATX
   calibrationSource?: 'BUILTIN' | 'CUSTOM_ATX' | 'MANUAL';
   rawRinexModel?: string; // Original unparsed model string from RINEX ANT # / TYPE
@@ -372,6 +374,7 @@ export interface RinexHeaderMetadata {
   deltaN: number;
   detectedHeightType?: AntennaHeightType;
   heightTypeSource?: 'RINEX_COMMENT' | 'UNSPECIFIED';
+  heightTypeEvidence?: string;
   firstObsTime?: string;
   lastObsTime?: string;
   intervalSec?: number;

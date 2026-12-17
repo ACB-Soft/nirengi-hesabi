@@ -46,6 +46,7 @@ export interface StoredRinexFile {
  * Saves a RINEX File to client-side OPFS storage
  */
 export async function saveRinexFileToOpfs(file: File): Promise<StoredRinexFile> {
+  memoryFileCache.set(file.name, file);
   const dir = await getRinexDirectory();
 
   if (dir) {

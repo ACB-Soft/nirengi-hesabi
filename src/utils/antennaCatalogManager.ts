@@ -283,9 +283,31 @@ export function parseAntexContent(antexText: string): NoaaAntennaCalibration[] {
   let pcvG02: number[] = [];
   let foundG01 = false;
   let foundG02 = false;
+  let foundAltL1 = false;
+  let foundAltL2 = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    const trimmedStart = line.trimStart();
+
+    // Standard IGS ANTEX 1.4 NOAZI row starts at columns 1-8 with "NOAZI" and numeric values extending past column 60
+    if (inAntenna && /^NOAZI\b/i.test(trimmedStart)) {
+      const numericPart = trimmedStart.replace(/^NOAZI\b/i, '').trim();
+      const parts = numericPart.split(/\s+/).map(Number).filter((n) => !isNaN(n));
+      if (parts.length > 0) {
+        if (currentFreq === 'G01' || currentFreq === 'G1' || currentFreq === 'L1' || (pcvG01.length === 0 && !currentFreq)) {
+          pcvG01 = parts;
+        } else if (currentFreq === 'G02' || currentFreq === 'G2' || currentFreq === 'L2') {
+          pcvG02 = parts;
+        } else if ((currentFreq === 'E01' || currentFreq === 'R01') && pcvG01.length === 0) {
+          pcvG01 = parts;
+        } else if ((currentFreq === 'E05' || currentFreq === 'R02') && pcvG02.length === 0) {
+          pcvG02 = parts;
+        }
+      }
+      continue;
+    }
+
     if (line.length < 60) {
       if (line.includes('START OF ANTENNA')) {
         inAntenna = true;
@@ -298,6 +320,8 @@ export function parseAntexContent(antexText: string): NoaaAntennaCalibration[] {
         pcvG02 = [];
         foundG01 = false;
         foundG02 = false;
+        foundAltL1 = false;
+        foundAltL2 = false;
       }
       continue;
     }
@@ -316,6 +340,8 @@ export function parseAntexContent(antexText: string): NoaaAntennaCalibration[] {
       pcvG02 = [];
       foundG01 = false;
       foundG02 = false;
+      foundAltL1 = false;
+      foundAltL2 = false;
       continue;
     }
 
@@ -331,12 +357,18 @@ export function parseAntexContent(antexText: string): NoaaAntennaCalibration[] {
     } else if (label === 'NORTH / EAST / UP') {
       const parts = data.trim().split(/\s+/).map(Number);
       if (parts.length >= 3 && !isNaN(parts[0]) && !isNaN(parts[1]) && !isNaN(parts[2])) {
-        if (currentFreq === 'G01' || currentFreq === 'G1' || currentFreq === 'L1' || (!foundG01 && !currentFreq)) {
+        if (currentFreq === 'G01' || currentFreq === 'G1' || currentFreq === 'L1' || (!foundG01 && !foundAltL1 && !currentFreq)) {
           pcoL1 = { n: parts[0], e: parts[1], u: parts[2] };
           foundG01 = true;
         } else if (currentFreq === 'G02' || currentFreq === 'G2' || currentFreq === 'L2') {
           pcoL2 = { n: parts[0], e: parts[1], u: parts[2] };
           foundG02 = true;
+        } else if ((currentFreq === 'E01' || currentFreq === 'R01') && !foundG01 && !foundAltL1) {
+          pcoL1 = { n: parts[0], e: parts[1], u: parts[2] };
+          foundAltL1 = true;
+        } else if ((currentFreq === 'E05' || currentFreq === 'R02') && !foundG02 && !foundAltL2) {
+          pcoL2 = { n: parts[0], e: parts[1], u: parts[2] };
+          foundAltL2 = true;
         }
       }
     } else if (label === 'NOAZI') {
@@ -373,8 +405,9 @@ export function parseAntexContent(antexText: string): NoaaAntennaCalibration[] {
         const mfg = inferManufacturer(modelPart);
         const category = inferCategory(modelPart);
 
-        // Fallback PCV if not given in file
-        const pcvFinal = pcvG01.length >= 7 ? pcvG01.slice(0, 7) : [0.0, 0.5, 1.2, 2.2, 3.5, 5.0, 6.8];
+        // Preserve full NOAZI zenith array (e.g., 19 values at 5° step or 7 values at 15° step)
+        const pcvFinal = pcvG01.length >= 2 ? pcvG01 : [0.0, 0.5, 1.2, 2.2, 3.5, 5.0, 6.8];
+        const pcvL2Final = pcvG02.length >= 2 ? pcvG02 : undefined;
 
         antennas.push({
           model: standard20CharModel,
@@ -387,6 +420,7 @@ export function parseAntexContent(antexText: string): NoaaAntennaCalibration[] {
           pcoL1,
           pcoL2,
           pcvZenith: pcvFinal,
+          ...(pcvL2Final ? { pcvL2Zenith: pcvL2Final } : {}),
         });
       }
     }
