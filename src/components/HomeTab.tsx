@@ -8,6 +8,7 @@ import {
   ExportArchiveProgress,
   ImportArchiveProgress,
 } from '../utils/projectArchiveManager';
+import { HomeAntennaCatalogSection } from './HomeAntennaCatalogSection';
 import {
   FilePlus2,
   FolderOpen,
@@ -324,6 +325,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         </div>
       </div>
 
+      {/* ATX Anten Kalibrasyon Kataloğu Butonu */}
+      <HomeAntennaCatalogSection onShowToast={onShowToast} />
 
       {/* Recent Projects Section (Direct Access on Home Screen) */}
       {savedProjects.length > 0 && (

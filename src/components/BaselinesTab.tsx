@@ -42,7 +42,6 @@ import { BroadcastEphemeris, IonoParameters, Sp3OrbitData, parseFullSp3File } fr
 import { getUncalibratedStations, getUnconfirmedHeightTypeStations } from '../utils/antennaCatalogManager';
 import {
   getBlockedDurationStations,
-  getMissingVelocityStations,
   computeCommonOverlapMinutes,
   formatDurationHoursMinutes,
 } from '../utils/gnssQcGates';
@@ -106,16 +105,12 @@ export const BaselinesTab: React.FC<Props> = ({
   const blockedDurationStations = useMemo(() => {
     return getBlockedDurationStations(stations, minSessionMinutes);
   }, [stations, minSessionMinutes]);
-  const missingVelocityStations = useMemo(() => {
-    return getMissingVelocityStations(stations, config);
-  }, [stations, config]);
 
   const hasSp3Orbit = !!sp3Orbit;
   const isSolveBlocked =
     uncalibratedStations.length > 0 ||
     unconfirmedHeightStations.length > 0 ||
     blockedDurationStations.length > 0 ||
-    missingVelocityStations.length > 0 ||
     !hasSp3Orbit;
 
   const insufficientOverlapPairs = useMemo(() => {
@@ -350,7 +345,7 @@ export const BaselinesTab: React.FC<Props> = ({
               <button
                 onClick={() => {
                   if (isSolveBlocked) {
-                    setSolverNotice('Baz çözümü öncesinde SP3 yörünge, anten kalibrasyonu, ölçü türü, ≥60 dk oturum ve hız vektörü koşullarını tamamlayınız.');
+                    setSolverNotice('Baz çözümü öncesinde SP3 yörünge, anten kalibrasyonu, ölçü türü ve ≥60 dk oturum koşullarını tamamlayınız.');
                     return;
                   }
                   void handleOpenSolver();
@@ -504,34 +499,6 @@ export const BaselinesTab: React.FC<Props> = ({
                 className="shrink-0 px-3.5 py-2 bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 rounded-lg text-xs font-bold transition cursor-pointer"
               >
                 İstasyonları Kontrol Et &rarr;
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Mandatory Velocity Gate Banner for Fixed/CORS Stations */}
-        {missingVelocityStations.length > 0 && (
-          <div className="mt-3 p-4 bg-indigo-50 border border-indigo-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-indigo-950">
-            <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
-                <Activity className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h4 className="text-sm font-bold text-indigo-950">
-                  ▲ Sabit (CORS) İstasyon Hız Vektörü Girilmesi Zorunlu ({missingVelocityStations.length} Sabit İstasyon)
-                </h4>
-                <p className="text-xs text-indigo-900 leading-relaxed">
-                  Hız vektörü (Ve/Vn/Vu) girilmemiş sabit noktalar: <strong className="font-mono">{missingVelocityStations.map((s) => s.name).join(', ')}</strong>. Sabit istasyon hızları girildiğinde gezici (Rover) noktaların hızları IDW ile otomatik hesaplanır.
-                </p>
-              </div>
-            </div>
-            {onNavigateTab && (
-              <button
-                type="button"
-                onClick={() => onNavigateTab('stations')}
-                className="shrink-0 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition cursor-pointer"
-              >
-                Sabit Hızları Gir &rarr;
               </button>
             )}
           </div>

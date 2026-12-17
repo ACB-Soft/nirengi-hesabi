@@ -13,9 +13,45 @@ import { NoaaAntennaCalibration, NOAA_ANTCAL_CATALOG } from '../data/noaaAntcal'
 import { AntennaData, Station } from '../types/gnss';
 
 export const CUSTOM_ANTEX_STORAGE_KEY = 'bsr_custom_antex_catalog_v1';
+export const HIDDEN_BUILTIN_ANTEX_KEY = 'bsr_hidden_builtin_antex_v1';
 
 /**
- * Retrieves all user-uploaded custom antennas from localStorage
+ * Formats an IGS/RINEX standard 20-char ANTEX model identifier (16-char model + 4-char radome)
+ */
+export function formatAntexModel20(modelPart: string, radomePart = 'NONE'): string {
+  const cleanModel = (modelPart || '').trim().toUpperCase().slice(0, 16);
+  const cleanRadome = ((radomePart || 'NONE').trim().toUpperCase() || 'NONE').slice(0, 4);
+  return cleanModel.padEnd(16, ' ') + cleanRadome.padEnd(4, ' ');
+}
+
+/**
+ * Retrieves normalized model keys of built-in antennas explicitly deleted by the user
+ */
+export function getHiddenBuiltinAntennas(): string[] {
+  try {
+    const raw = localStorage.getItem(HIDDEN_BUILTIN_ANTEX_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.map((k) => String(k).trim().toUpperCase()).filter(Boolean);
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+function setHiddenBuiltinAntennas(keys: string[]): void {
+  try {
+    const unique = Array.from(new Set(keys.map((k) => k.trim().toUpperCase()).filter(Boolean)));
+    localStorage.setItem(HIDDEN_BUILTIN_ANTEX_KEY, JSON.stringify(unique));
+  } catch (err) {
+    console.error('Gizli anten listesi kaydedilirken hata:', err);
+  }
+}
+
+/**
+ * Retrieves all user-uploaded or user-edited custom antennas from localStorage
  */
 export function getCustomAntennaCatalog(): NoaaAntennaCalibration[] {
   try {
@@ -36,16 +72,80 @@ export function getCustomAntennaCatalog(): NoaaAntennaCalibration[] {
  * Saves or updates a single custom antenna calibration to localStorage
  */
 export function saveCustomAntenna(antenna: NoaaAntennaCalibration): void {
+  saveOrUpdateAntennaInCatalog(antenna);
+}
+
+/**
+ * Saves or edits an antenna in the persistent catalog.
+ * If previousModelKey is passed and differs from the new model key, the old entry is removed/hidden.
+ */
+export function saveOrUpdateAntennaInCatalog(
+  antenna: NoaaAntennaCalibration,
+  previousModelKey?: string
+): void {
   try {
     const catalog = getCustomAntennaCatalog();
-    const cleanKey = antenna.model.trim().toUpperCase();
-    const filtered = catalog.filter(
-      (c) => c.model.trim().toUpperCase() !== cleanKey
-    );
+    const newKey = antenna.model.trim().toUpperCase();
+    const prevKey = previousModelKey ? previousModelKey.trim().toUpperCase() : undefined;
+
+    const filtered = catalog.filter((c) => {
+      const k = c.model.trim().toUpperCase();
+      return k !== newKey && (!prevKey || k !== prevKey);
+    });
     filtered.push(antenna);
     localStorage.setItem(CUSTOM_ANTEX_STORAGE_KEY, JSON.stringify(filtered));
+
+    const hidden = new Set(getHiddenBuiltinAntennas());
+    hidden.delete(newKey);
+    if (prevKey && prevKey !== newKey) {
+      const wasBuiltin = NOAA_ANTCAL_CATALOG.some(
+        (b) => b.model.trim().toUpperCase() === prevKey
+      );
+      if (wasBuiltin) {
+        hidden.add(prevKey);
+      }
+    }
+    setHiddenBuiltinAntennas(Array.from(hidden));
   } catch (err) {
-    console.error('Özel anten kaydedilirken hata:', err);
+    console.error('Anten kaydedilirken/güncellenirken hata:', err);
+  }
+}
+
+/**
+ * Deletes an antenna from the catalog (both custom entries and built-in entries)
+ */
+export function deleteAntennaFromCatalog(modelKey: string): void {
+  try {
+    const targetKey = modelKey.trim().toUpperCase();
+    if (!targetKey) return;
+
+    const catalog = getCustomAntennaCatalog();
+    const filtered = catalog.filter((c) => c.model.trim().toUpperCase() !== targetKey);
+    localStorage.setItem(CUSTOM_ANTEX_STORAGE_KEY, JSON.stringify(filtered));
+
+    const isBuiltin = NOAA_ANTCAL_CATALOG.some(
+      (b) => b.model.trim().toUpperCase() === targetKey
+    );
+    if (isBuiltin) {
+      const hidden = getHiddenBuiltinAntennas();
+      if (!hidden.includes(targetKey)) {
+        hidden.push(targetKey);
+        setHiddenBuiltinAntennas(hidden);
+      }
+    }
+  } catch (err) {
+    console.error('Anten silinirken hata:', err);
+  }
+}
+
+/**
+ * Restores all hidden built-in NOAA/IGS antennas without deleting user-added custom ones
+ */
+export function restoreHiddenBuiltinAntennas(): void {
+  try {
+    localStorage.removeItem(HIDDEN_BUILTIN_ANTEX_KEY);
+  } catch (err) {
+    console.error('Yerleşik anten kataloğu geri yüklenirken hata:', err);
   }
 }
 
@@ -58,6 +158,7 @@ export function saveMultipleCustomAntennas(
   try {
     const catalog = getCustomAntennaCatalog();
     const map = new Map<string, NoaaAntennaCalibration>();
+    const hidden = new Set(getHiddenBuiltinAntennas());
 
     // Seed with existing custom catalog
     for (const item of catalog) {
@@ -76,11 +177,13 @@ export function saveMultipleCustomAntennas(
       } else {
         added++;
       }
+      hidden.delete(key);
       map.set(key, ant);
     }
 
     const merged = Array.from(map.values());
     localStorage.setItem(CUSTOM_ANTEX_STORAGE_KEY, JSON.stringify(merged));
+    setHiddenBuiltinAntennas(Array.from(hidden));
     return { added, updated, total: merged.length };
   } catch (err) {
     console.error('Toplu anten kataloğu kaydedilirken hata:', err);
@@ -89,27 +192,32 @@ export function saveMultipleCustomAntennas(
 }
 
 /**
- * Clears user custom antenna catalog
+ * Clears user custom antenna catalog and restores built-in antennas
  */
 export function clearCustomAntennaCatalog(): void {
   try {
     localStorage.removeItem(CUSTOM_ANTEX_STORAGE_KEY);
+    localStorage.removeItem(HIDDEN_BUILTIN_ANTEX_KEY);
   } catch (err) {
     console.error('Anten kataloğu temizlenirken hata:', err);
   }
 }
 
 /**
- * Gets all known antennas: user-uploaded custom antennas + built-in NOAA ANTCAL catalog.
+ * Gets all known antennas: active built-in NOAA ANTCAL catalog + user custom/edited antennas.
  * Custom antennas take precedence over built-in ones with the same model key.
  */
 export function getAllKnownAntennas(): NoaaAntennaCalibration[] {
   const custom = getCustomAntennaCatalog();
+  const hidden = new Set(getHiddenBuiltinAntennas());
   const map = new Map<string, NoaaAntennaCalibration>();
 
-  // 1. Built-in NOAA / IGS20 catalog
+  // 1. Built-in NOAA / IGS20 catalog (excluding explicitly deleted ones)
   for (const b of NOAA_ANTCAL_CATALOG) {
-    map.set(b.model.trim().toUpperCase(), b);
+    const key = b.model.trim().toUpperCase();
+    if (!hidden.has(key)) {
+      map.set(key, b);
+    }
   }
 
   // 2. Custom catalog overrides or complements
@@ -304,7 +412,10 @@ export function findAntennaInCatalog(rawModelStr: string): AntennaMatchResult | 
   if (clean.length === 0) return null;
 
   const customCatalog = getCustomAntennaCatalog();
-  const builtInCatalog = NOAA_ANTCAL_CATALOG;
+  const hidden = new Set(getHiddenBuiltinAntennas());
+  const builtInCatalog = NOAA_ANTCAL_CATALOG.filter(
+    (b) => !hidden.has(b.model.trim().toUpperCase())
+  );
 
   const searchInList = (list: NoaaAntennaCalibration[]): NoaaAntennaCalibration | null => {
     // 1. Exact 20-char or trimmed match

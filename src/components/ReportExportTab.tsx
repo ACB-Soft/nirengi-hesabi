@@ -163,7 +163,7 @@ export const ReportExportTab: React.FC<Props> = ({
       reportTxt += `Katı Yer Gelgiti    : ${ps.solidEarthTide ? 'IERS Degree-2 Aktif' : 'Kapalı'}\n`;
       reportTxt += `Anten Kalibrasyonu  : ${ps.antexSource}\n`;
       reportTxt += `Yükseklik Maskesi   : ${ps.elevationMaskDeg} Derece | Min. Oturum: ${ps.minSessionMin} dk\n`;
-      reportTxt += `Epok Dönüşümü       : ${adjustmentResult.epochTransformApplied ? `${adjustmentResult.observationEpoch?.toFixed(3)} -> ${adjustmentResult.targetEpoch?.toFixed(1)}` : 'Gözlem Epoku'}\n`;
+      reportTxt += `Gözlem Epoku        : ${adjustmentResult.observationEpoch ? adjustmentResult.observationEpoch.toFixed(4) : 'Gözlem Epoku'}\n`;
       reportTxt += `Düşük Belirsizlik   : ${ps.downweightedBaselineCount} baz (<%50) ağırlığı düşürüldü\n\n`;
     }
 
@@ -714,11 +714,11 @@ export const ReportExportTab: React.FC<Props> = ({
                 </strong>
               </div>
               <div>
-                <span className="text-slate-500 block text-[10px]">Anten &amp; Epok Dönüşümü:</span>
+                <span className="text-slate-500 block text-[10px]">Anten &amp; Gözlem Epoku:</span>
                 <strong className="text-slate-900 font-mono">
                   {adjustmentResult.processingStandards.antexSource} &bull;{' '}
-                  {adjustmentResult.epochTransformApplied
-                    ? `${(adjustmentResult.observationEpoch ?? 2025).toFixed(2)} → ${(adjustmentResult.targetEpoch ?? 2005).toFixed(1)}`
+                  {adjustmentResult.observationEpoch
+                    ? adjustmentResult.observationEpoch.toFixed(3)
                     : 'Gözlem Epoku'}
                 </strong>
               </div>

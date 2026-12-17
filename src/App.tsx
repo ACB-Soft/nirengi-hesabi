@@ -40,7 +40,6 @@ import {
 } from './utils/antennaCatalogManager';
 import {
   getBlockedDurationStations,
-  getMissingVelocityStations,
 } from './utils/gnssQcGates';
 
 import { JobConfigTab } from './components/JobConfigTab';
@@ -179,13 +178,6 @@ export default function App() {
       );
       return;
     }
-    const missingVel = getMissingVelocityStations(stations, config);
-    if (missingVel.length > 0) {
-      showToast(
-        `Dengeleme engellendi: ${missingVel.map((s) => s.name).join(', ')} sabit (CORS) istasyonları için hız vektörü (Ve/Vn/Vu) girilmemiştir.`
-      );
-      return;
-    }
     setIsLoading(true);
     setTimeout(() => {
       try {
@@ -291,13 +283,6 @@ export default function App() {
     if (blockedDuration.length > 0) {
       showToast(
         `Baz çözümü engellendi: ${blockedDuration.map((s) => s.name).join(', ')} noktalarında gözlem süresi ${minMin} dk altındadır.`
-      );
-      return;
-    }
-    const missingVel = getMissingVelocityStations(stations, config);
-    if (missingVel.length > 0) {
-      showToast(
-        `Baz çözümü engellendi: ${missingVel.map((s) => s.name).join(', ')} sabit (CORS) istasyonları için hız vektörü (Ve/Vn/Vu) girilmelidir.`
       );
       return;
     }
@@ -646,11 +631,6 @@ export default function App() {
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
                     <span>Beta / Geliştirme Sürümü</span>
                   </span>
-                  {config.projectName && (
-                    <span className="hidden md:inline-block text-[11px] font-semibold bg-slate-800 text-slate-300 border border-slate-700 px-2 py-0.5 rounded-full max-w-[200px] truncate" title={config.projectName}>
-                      {config.projectName}
-                    </span>
-                  )}
                 </div>
                 <p className="text-xs text-slate-400 hidden sm:block">
                   GNSS Nirengi Dengeleme Uygulaması
@@ -951,9 +931,6 @@ export default function App() {
               Geliştirme Sürümü (Beta)
             </span>
             <span className="text-slate-500 text-[11px]">v1.0.0</span>
-          </div>
-          <div className="text-[11px] text-slate-400 text-center md:text-right max-w-2xl leading-relaxed">
-            GNSS ağ dengeleme algoritmaları aktif geliştirme ve doğrulama aşamasındadır. Resmi projelerde nihai onay kontrol mühendisine aittir.
           </div>
         </div>
       </footer>

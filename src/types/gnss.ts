@@ -35,21 +35,10 @@ export interface JobConfig {
   wCrit: number; // 3.29
   autoExcludeOutliers?: boolean; // Default true: automatically exclude gross errors
   maxOutlierIterations?: number; // Default 5
-  targetEpoch?: number; // Target reference epoch (e.g. 2005.00)
-  enableEpochTransform?: boolean; // Default true: requires user-entered velocities when obs != target epoch
   minSessionMinutes?: number; // Default 60 min (hard gate)
   recommendedSessionMinutes?: number; // Default 120 min (warning threshold)
   zwdThresholdKm?: number; // Default 15 km (relative ZWD estimation threshold)
   enableSolidEarthTide?: boolean; // Default true (IERS degree-2 solid earth tide)
-}
-
-export interface StationVelocity {
-  veMmYr: number; // East velocity (mm/yr)
-  vnMmYr: number; // North velocity (mm/yr)
-  vuMmYr: number; // Up velocity (mm/yr)
-  enteredByUser: boolean;
-  source?: 'USER' | 'IDW_INTERPOLATED' | 'FIXED_TRANSFER';
-  referenceStations?: string[];
 }
 
 export interface AntennaData {
@@ -95,7 +84,6 @@ export interface Station {
   projX: number; // Yukarı Değer (Northing)
   // Antenna & setup
   antenna: AntennaData;
-  velocity?: StationVelocity; // User-entered velocity vector for epoch transformation
   observationEpochDecimal?: number; // Decimal year of observation (e.g. 2025.45)
   observationDateStr?: string; // e.g. "2025-06-15 10:30:00 GPS"
   opfsFileName?: string; // Raw RINEX file name key in OPFS storage
@@ -132,7 +120,6 @@ export interface Station {
   puVertical95Mm?: number; // 95% Positional Uncertainty Vertical (mm)
   puEast95Mm?: number; // 95% Positional Uncertainty East (mm)
   puNorth95Mm?: number; // 95% Positional Uncertainty North (mm)
-  epochShiftAppliedMm?: number; // Spatial shift from obs epoch to target epoch (mm)
 }
 
 export interface BaselineVector {
@@ -261,8 +248,6 @@ export interface AdjustmentResult {
   maxDisplacementMm: number;
   adjustedAt: string;
   observationEpoch?: number;
-  targetEpoch?: number;
-  epochTransformApplied?: boolean;
   processingStandards?: ProcessingStandardsSummary;
 }
 

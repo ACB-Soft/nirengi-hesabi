@@ -233,10 +233,10 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                 <strong className="text-slate-900">{adjustmentResult.processingStandards.antexSource}</strong>
               </div>
               <div>
-                <span className="text-slate-500 block text-[10px] font-semibold">Epok Dönüşümü</span>
+                <span className="text-slate-500 block text-[10px] font-semibold">Gözlem Epoku</span>
                 <strong className="text-slate-900 font-mono tabular-nums">
-                  {adjustmentResult.epochTransformApplied
-                    ? `${(adjustmentResult.observationEpoch ?? 2025).toFixed(2)} → ${(adjustmentResult.targetEpoch ?? 2005).toFixed(1)}`
+                  {adjustmentResult.observationEpoch
+                    ? adjustmentResult.observationEpoch.toFixed(3)
                     : 'Gözlem Epoku'}
                 </strong>
               </div>

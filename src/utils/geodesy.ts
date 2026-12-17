@@ -28,7 +28,6 @@ import { matchAntennaInNoaaCatalog, NOAA_ANTCAL_CATALOG, NoaaAntennaCalibration 
 import {
   getStationDurationMinutes,
   getStationObservationEpochDecimal,
-  resolveEffectiveStationVelocity,
 } from './gnssQcGates';
 
 /**
@@ -291,18 +290,35 @@ export function getGpsWeekDay(dateStr?: string, epochDecimal?: number): string {
 }
 
 /**
- * Returns short clean antenna name e.g. "CHCI83" or "TRM59800.00"
+ * Returns short clean antenna model code e.g. "TRM57971.00" or "CHCI83"
  */
 export function getShortAntennaName(modelStr?: string): string {
   if (!modelStr) return '-';
+  const raw = modelStr;
   const clean = modelStr.trim();
   if (!clean || clean === 'UNKNOWN' || clean === 'NONE') return '-';
 
-  // Extract from parenthesized format e.g. "... (CHCI83)"
+  // Extract from parenthesized format e.g. "... (TRM57971.00)"
   const matchParen = clean.match(/\(([^)]+)\)$/);
-  if (matchParen && matchParen[1]) return matchParen[1].trim();
+  if (matchParen && matchParen[1] && !matchParen[1].startsWith('S/N:')) {
+    return matchParen[1].trim();
+  }
 
-  // Extract first token e.g. "CHCI83" or "TRM59800.00"
+  // Handle 20-char ANTEX format: columns 0-16 model + columns 16-20 radome
+  if (raw.length === 20) {
+    const modelPart = raw.slice(0, 16).trim();
+    if (modelPart) return modelPart;
+  }
+
+  // Handle "Mfg MODEL [RADOME]" format (e.g. "Genel / Belirtilmemiş TRM57971.00 [NONE]")
+  const bracketMatch = clean.match(/^(.+?)\s+\[[^\]]+\](?:\s*\(S\/N:[^)]+\))?$/);
+  if (bracketMatch) {
+    const tokens = bracketMatch[1].trim().split(/\s+/);
+    const last = tokens[tokens.length - 1];
+    if (last && last !== '/') return last;
+  }
+
+  // Extract first token e.g. "CHCI83" or "TRM57971.00"
   const firstToken = clean.split(/\s+/)[0];
   return firstToken || clean;
 }
@@ -870,34 +886,6 @@ export function computeSolidEarthTideEcef(
   const dMoon = addBodyTide(0.0123000371, moonEcef);
 
   return [dSun[0] + dMoon[0], dSun[1] + dMoon[1], dSun[2] + dMoon[2]];
-}
-
-/**
- * Computes ECEF coordinate shift (m) from a station's effective velocity (mm/yr) over dtYears
- */
-export function computeEpochVelocityShiftEcef(
-  station: Station,
-  dtYears: number,
-  latDeg: number,
-  lonDeg: number,
-  allStations?: Record<string, Station> | Station[],
-  config?: JobConfig
-): { dx: number; dy: number; dz: number } {
-  if (Math.abs(dtYears) < 1e-6) {
-    return { dx: 0, dy: 0, dz: 0 };
-  }
-  const vel = allStations
-    ? resolveEffectiveStationVelocity(station, allStations, config)
-    : station.velocity?.enteredByUser
-    ? station.velocity
-    : null;
-  if (!vel) {
-    return { dx: 0, dy: 0, dz: 0 };
-  }
-  const dE = (vel.veMmYr * 1e-3) * dtYears;
-  const dN = (vel.vnMmYr * 1e-3) * dtYears;
-  const dU = (vel.vuMmYr * 1e-3) * dtYears;
-  return enuToEcef(dE, dN, dU, latDeg, lonDeg);
 }
 
 /**
@@ -2542,12 +2530,9 @@ export function perform3DNetworkAdjustment(
     const conditionNumberN = minDiag > 0 && isFinite(minDiag) ? maxDiag / minDiag : 1.0;
     const averageRedundancy = activeBaselines.length > 0 ? totalRedundancySum / (activeBaselines.length * 3) : 0;
 
-    // Determine observation epoch and check user-entered velocity epoch transformation
+    // Determine mean observation epoch (pure free network adjustment at observation epoch)
     const obsEpochs = stationKeys.map((id) => getStationObservationEpochDecimal(inputStations[id]));
     const meanObsEpoch = obsEpochs.length > 0 ? obsEpochs.reduce((a, b) => a + b, 0) / obsEpochs.length : 2025.0;
-    const targetEpoch = config.targetEpoch ?? 2005.0;
-    const epochTransformEnabled = config.enableEpochTransform !== false && Math.abs(targetEpoch - meanObsEpoch) > 0.005;
-    let anyEpochTransformed = false;
 
     // Parameter Covariance Matrix Sigma_xx = sigma0^2 * N+ for ALL stations
     const adjustedStations: Record<string, Station> = {};
@@ -2555,34 +2540,9 @@ export function perform3DNetworkAdjustment(
     for (const id of stationKeys) {
       const origSt = inputStations[id];
       const obsCoord = currentCoords[id];
-      const obsGeo = ecefToGeodetic(obsCoord.x, obsCoord.y, obsCoord.z);
-
-      let finalX = obsCoord.x;
-      let finalY = obsCoord.y;
-      let finalZ = obsCoord.z;
-      let epochShiftAppliedMm = 0;
-
-      const resolvedVel = epochTransformEnabled
-        ? resolveEffectiveStationVelocity(origSt, inputStations, config)
-        : null;
-
-      if (epochTransformEnabled && resolvedVel) {
-        const stObsEpoch = getStationObservationEpochDecimal(origSt);
-        const dtYears = targetEpoch - stObsEpoch;
-        const shift = computeEpochVelocityShiftEcef(
-          origSt,
-          dtYears,
-          obsGeo.lat,
-          obsGeo.lon,
-          inputStations,
-          config
-        );
-        finalX += shift.dx;
-        finalY += shift.dy;
-        finalZ += shift.dz;
-        epochShiftAppliedMm = Math.round(Math.hypot(shift.dx, shift.dy, shift.dz) * 10000) / 10;
-        if (Math.abs(dtYears) > 0.005) anyEpochTransformed = true;
-      }
+      const finalX = obsCoord.x;
+      const finalY = obsCoord.y;
+      const finalZ = obsCoord.z;
 
       const geo = ecefToGeodetic(finalX, finalY, finalZ);
       const tm = geodeticToTM(geo.lat, geo.lon, config.dom);
@@ -2712,19 +2672,6 @@ export function perform3DNetworkAdjustment(
         puVertical95Mm,
         puEast95Mm,
         puNorth95Mm,
-        epochShiftAppliedMm,
-        velocity: origSt.velocity?.enteredByUser
-          ? origSt.velocity
-          : resolvedVel
-          ? {
-              veMmYr: resolvedVel.veMmYr,
-              vnMmYr: resolvedVel.vnMmYr,
-              vuMmYr: resolvedVel.vuMmYr,
-              enteredByUser: false,
-              source: resolvedVel.source,
-              referenceStations: resolvedVel.referenceStations,
-            }
-          : origSt.velocity,
       };
     }
 
@@ -2800,8 +2747,6 @@ export function perform3DNetworkAdjustment(
       maxDisplacementMm,
       adjustedAt: new Date().toISOString(),
       observationEpoch: Math.round(meanObsEpoch * 10000) / 10000,
-      targetEpoch,
-      epochTransformApplied: anyEpochTransformed,
       processingStandards,
     };
   } catch (err) {
@@ -2838,7 +2783,7 @@ export function exportAdjustmentToExcel(
     ['Kareler Toplamı [vPv]', adjResult.vPv.toFixed(6)],
     ['Ki-Kare Testi (95% Güven)', adjResult.chiSquareTest.passed ? 'GEÇTİ (Uyumlu)' : 'UYARI (Kritik Aralık Dışı)'],
     ['Baarda w-testi Kaba Hatalar', adjResult.outliers.length > 0 ? adjResult.outliers.join(', ') : 'Kaba Hata Tespit Edilmedi'],
-    ['Gözlem Epoku / Hedef Epok', `${adjResult.observationEpoch ?? '-'} -> ${adjResult.targetEpoch ?? '-'} (${adjResult.epochTransformApplied ? 'Kullanıcı Hızıyla Dönüştürüldü' : 'Sabit'})`],
+    ['Gözlem Epoku', adjResult.observationEpoch !== undefined ? adjResult.observationEpoch.toFixed(4) : '-'],
     ['Yörünge ve Fiziksel Modeller', `${adjResult.processingStandards?.orbitSource ?? 'SP3'} | ${adjResult.processingStandards?.tropoModel ?? 'Saastamoinen'} | Katı Yer Gelgiti: ${adjResult.processingStandards?.solidEarthTide ? 'Aktif' : 'Kapalı'}`],
     ['Düşük Belirsizlik (<%50) Ağırlık Düşümü', `${adjResult.processingStandards?.downweightedBaselineCount ?? 0} Baz`],
     ['Dengeleme Tarihi', new Date().toLocaleString('tr-TR')],
@@ -3028,8 +2973,6 @@ export const DEFAULT_CONFIG: JobConfig = {
   wCrit: 3.29,
   autoExcludeOutliers: true,
   maxOutlierIterations: 5,
-  targetEpoch: 2005.0,
-  enableEpochTransform: true,
   minSessionMinutes: 60,
   recommendedSessionMinutes: 120,
   zwdThresholdKm: 15,
