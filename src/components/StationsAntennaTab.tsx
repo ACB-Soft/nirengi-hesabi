@@ -1242,27 +1242,25 @@ export const StationsAntennaTab: React.FC<Props> = ({
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-[11px] border-collapse">
+            <table className="w-full text-center text-[11px] border-collapse border border-slate-300">
               <thead>
-                <tr className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200 whitespace-nowrap">
-                  <th className="py-2 px-1.5">Nokta Adı</th>
-                  <th className="py-2 px-1.5 text-center">Nokta Tipi</th>
-                  <th className="py-2 px-1.5 text-right">Y (Sağa - m)</th>
-                  <th className="py-2 px-1.5 text-right">X (Yukarı - m)</th>
-                  <th className="py-2 px-1.5 text-right">Z (Elip. H - m)</th>
-                  <th className="py-2 px-1.5">GNSS Anteni</th>
-                  <th className="py-2 px-1.5 text-right">Alet Yük. (m)</th>
-                  <th className="py-2 px-1.5 text-center">Yük. Tipi</th>
-                  <th className="py-2 px-1.5 text-center">Süre &amp; Veri %</th>
-                  <th className="py-2 px-1.5 text-center">GPS Week Day</th>
-                  <th className="py-2 px-1.5 text-left">Başlangıç Zamanı</th>
-                  <th className="py-2 px-1.5 text-left">Bitiş Zamanı</th>
-                  <th className="py-2 px-1.5 text-center">İşlem</th>
+                <tr className="bg-slate-100 text-slate-800 font-semibold whitespace-nowrap">
+                  <th className="py-2 px-1.5 text-center border border-slate-300">Nokta Adı</th>
+                  <th className="py-2 px-1.5 text-center border border-slate-300">Nokta Tipi</th>
+                  <th className="py-2 px-1.5 text-center border border-slate-300">Y (Sağa - m)</th>
+                  <th className="py-2 px-1.5 text-center border border-slate-300">X (Yukarı - m)</th>
+                  <th className="py-2 px-1.5 text-center border border-slate-300">Z (Elipsoid - m)</th>
+                  <th className="py-2 px-1.5 text-center border border-slate-300">GNSS Anteni</th>
+                  <th className="py-2 px-1.5 text-center border border-slate-300">Alet Yük. / Tipi</th>
+                  <th className="py-2 px-1.5 text-center border border-slate-300">Süre &amp; Veri %</th>
+                  <th className="py-2 px-1.5 text-center border border-slate-300">GPS Week Day</th>
+                  <th className="py-2 px-1.5 text-center border border-slate-300">Başlangıç / Bitiş Zamanı</th>
+                  <th className="py-2 px-1.5 text-center border border-slate-300">İşlem</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody>
                 {sortedStations.map((st) => {
-                  const isFixed = st.isFixed.x && st.isFixed.y && st.isFixed.z;
+                  const isBase = (st.isFixed.x && st.isFixed.y && st.isFixed.z) || st.type === 'CORS';
                   const isCalibrated = isStationAntennaCalibrated(st);
                   const matchResult = findAntennaInCatalog(st.antenna?.model || st.antenna?.rawRinexModel || '');
                   const matchedCal = matchResult?.calibration || matchAntennaInNoaaCatalog(st.antenna?.model || '');
@@ -1278,74 +1276,68 @@ export const StationsAntennaTab: React.FC<Props> = ({
                   return (
                     <tr
                       key={st.id}
-                      className={`transition ${
-                        !isCalibrated || durAssessment.status === 'BLOCKED'
-                          ? 'bg-rose-50/70 hover:bg-rose-100/60'
-                          : 'hover:bg-slate-50/80'
-                      }`}
+                      className="bg-white hover:bg-slate-50/80 transition"
                     >
                       {/* 1. Nokta Adı */}
-                      <td className="py-2 px-1.5 font-bold font-mono text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            isFixed || st.type === 'CORS'
-                              ? 'bg-emerald-500 ring-2 ring-emerald-200'
-                              : 'bg-sky-500 ring-2 ring-sky-200'
-                          }`}
-                        />
-                        <span>{st.name}</span>
+                      <td className="py-2 px-1.5 text-center border border-slate-200 whitespace-nowrap">
+                        <div className="inline-flex items-center justify-center gap-1.5 font-bold font-mono">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              isBase ? 'bg-emerald-600' : 'bg-sky-600'
+                            }`}
+                          />
+                          <span className={isBase ? 'text-emerald-700' : 'text-sky-700'}>
+                            {st.name}
+                          </span>
+                        </div>
                       </td>
 
                       {/* 2. Nokta Tipi */}
-                      <td className="py-2 px-1.5 text-center whitespace-nowrap">
+                      <td className="py-2 px-1.5 text-center border border-slate-200 whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => handleToggleFixed(st.id)}
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border cursor-pointer transition ${
-                            isFixed || st.type === 'CORS'
-                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                              : 'bg-sky-100 text-sky-800 border-sky-300'
+                          className={`text-[11px] font-bold cursor-pointer hover:underline ${
+                            isBase ? 'text-emerald-700' : 'text-sky-700'
                           }`}
-                          title="Tıklandığında Sabit / Ara Nokta tipini değiştirir"
+                          title="Tıklandığında Sabit / Rover tipini değiştirir"
                         >
-                          {isFixed || st.type === 'CORS' ? 'TUSAGA Sabit' : 'Ara Nokta (Rover)'}
+                          {isBase ? 'TUSAGA Sabit (Base)' : 'Ara Nokta (Rover)'}
                         </button>
                       </td>
 
                       {/* 3. Y (Sağa Değer) */}
-                      <td className="py-2 px-1.5 text-right font-mono tabular-nums font-bold text-slate-800 whitespace-nowrap">
+                      <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
                         {(st.projY || 0).toFixed(3)}
                       </td>
 
                       {/* 4. X (Yukarı Değer) */}
-                      <td className="py-2 px-1.5 text-right font-mono tabular-nums font-bold text-slate-800 whitespace-nowrap">
+                      <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
                         {(st.projX || 0).toFixed(3)}
                       </td>
 
                       {/* 5. Z (Elipsoidal Kot - Zemin) */}
-                      <td className="py-2 px-1.5 text-right font-mono tabular-nums font-bold text-slate-800 whitespace-nowrap">
+                      <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
                         {(st.h || 0).toFixed(3)}
                       </td>
 
                       {/* 6. GNSS Anteni */}
-                      <td className="py-2 px-1.5 whitespace-nowrap">
+                      <td className="py-2 px-1.5 text-center border border-slate-200 whitespace-nowrap">
                         {!isCalibrated ? (
-                          <div className="flex flex-col gap-1 py-0.5">
-                            <div className="inline-flex items-center gap-1 px-2 py-0.5 bg-rose-100 border border-rose-300 rounded text-rose-950 font-bold text-[11px] font-mono shadow-2xs">
-                              <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0" />
-                              <span className="truncate max-w-[150px]" title={st.antenna?.model || st.antenna?.rawRinexModel}>
-                                {antennaCode !== '-' ? antennaCode : (st.antenna?.model || st.antenna?.rawRinexModel || 'Tanımsız')}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1 text-[10px]">
-                              <span className="font-extrabold text-rose-800 bg-rose-200/90 px-1 py-0.5 rounded">
-                                ATX EKSİK
-                              </span>
+                          <div className="flex flex-col items-center gap-0.5">
+                            <span
+                              className="font-mono text-[11px] font-semibold text-slate-800 truncate max-w-[150px]"
+                              title={st.antenna?.model || st.antenna?.rawRinexModel}
+                            >
+                              {antennaCode !== '-' ? antennaCode : (st.antenna?.model || st.antenna?.rawRinexModel || 'Tanımsız')}
+                            </span>
+                            <div className="inline-flex items-center justify-center gap-1.5 text-[10px] text-slate-600">
+                              <span>ATX Eksik</span>
+                              <span>·</span>
                               <label
-                                className="px-1.5 py-0.5 bg-rose-600 hover:bg-rose-700 text-white rounded font-bold cursor-pointer transition shadow-2xs inline-flex items-center gap-1"
+                                className="underline hover:text-slate-900 cursor-pointer font-semibold"
                                 title="Bu nokta için .atx kalibrasyon dosyası yükle"
                               >
-                                <Upload className="w-2.5 h-2.5" />
                                 <span>ATX Yükle</span>
                                 <input
                                   type="file"
@@ -1354,108 +1346,76 @@ export const StationsAntennaTab: React.FC<Props> = ({
                                   className="hidden"
                                 />
                               </label>
+                              <span>·</span>
                               <button
                                 type="button"
                                 onClick={() => handleOpenAntennaModalForStation(st.id)}
-                                className="text-sky-700 hover:text-sky-950 underline font-semibold cursor-pointer"
+                                className="underline hover:text-slate-900 cursor-pointer font-semibold"
                               >
                                 Katalog
                               </button>
                             </div>
                           </div>
                         ) : (
-                          <div className="flex flex-col gap-0.5">
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenAntennaModalForStation(st.id)}
-                                className="font-mono text-[11px] font-bold text-sky-700 hover:text-sky-900 underline decoration-sky-300 cursor-pointer"
-                                title={`${matchedCal?.displayName || st.antenna?.model || antennaCode} (${st.antenna?.calibrationSource === 'CUSTOM_ATX' ? 'Özel ATX' : 'IGS/NOAA'}) — Anten modelini değiştir`}
-                              >
-                                {antennaCode}
-                              </button>
-                              <label
-                                className="p-0.5 hover:bg-slate-100 text-slate-400 hover:text-sky-600 rounded cursor-pointer transition"
-                                title="Farklı bir .atx anten kalibrasyon dosyası yükle"
-                              >
-                                <FileCode className="w-3 h-3" />
-                                <input
-                                  type="file"
-                                  accept=".atx,.txt,.atx.gz,.ATX,.TXT"
-                                  onChange={(e) => handleSingleAtxUpload(st.id, e)}
-                                  className="hidden"
-                                />
-                              </label>
-                            </div>
-                            <span className="text-[10px] text-slate-500 font-mono">
-                              PCO Up: +{(st.antenna?.pcoL1?.u ?? 0).toFixed(1)} / +{(st.antenna?.pcoL2?.u ?? 0).toFixed(1)} mm
-                            </span>
+                          <div className="inline-flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAntennaModalForStation(st.id)}
+                              className="font-mono text-[11px] font-semibold text-slate-800 hover:underline cursor-pointer"
+                              title={`${matchedCal?.displayName || st.antenna?.model || antennaCode} — Anten modelini değiştir`}
+                            >
+                              {antennaCode}
+                            </button>
+                            <label
+                              className="p-0.5 text-slate-500 hover:text-slate-800 cursor-pointer transition"
+                              title="Farklı bir .atx anten kalibrasyon dosyası yükle"
+                            >
+                              <FileCode className="w-3 h-3" />
+                              <input
+                                type="file"
+                                accept=".atx,.txt,.atx.gz,.ATX,.TXT"
+                                onChange={(e) => handleSingleAtxUpload(st.id, e)}
+                                className="hidden"
+                              />
+                            </label>
                           </div>
                         )}
                       </td>
 
-                      {/* 7. Alet Yüksekliği */}
-                      <td className="py-2 px-1.5 text-right font-mono font-bold text-slate-800 whitespace-nowrap">
-                        <div className="flex flex-col items-end gap-0.5">
-                          <span>{(st.antenna?.measuredHeight || 0).toFixed(3)} m</span>
-                          <span
-                            className={`text-[9px] px-1 py-0.5 rounded font-sans font-semibold ${
-                              st.antenna?.isUserEdited || st.antenna?.heightSource === 'USER'
-                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                : 'bg-slate-100 text-slate-600 border border-slate-200'
-                            }`}
-                            title={
-                              st.antenna?.isUserEdited || st.antenna?.heightSource === 'USER'
-                                ? 'Kullanıcı tarafından girilen / korunan yükseklik'
-                                : 'RINEX başlığından okunan ham değer'
-                            }
-                          >
-                            {st.antenna?.isUserEdited || st.antenna?.heightSource === 'USER' ? 'Kullanıcı' : 'RINEX'}
+                      {/* 7. Alet Yüksekliği & Ölçü Tipi (Alt alta) */}
+                      <td className="py-2 px-1.5 text-center border border-slate-200 font-mono text-slate-800 whitespace-nowrap">
+                        <div className="flex flex-col items-center gap-0.5">
+                          <span className="font-semibold">
+                            {(st.antenna?.measuredHeight || 0).toFixed(3)} m
                           </span>
+                          {isStationHeightTypeConfirmed(st) ? (
+                            <span
+                              className="text-[10px] font-sans text-slate-600"
+                              title={
+                                st.antenna?.heightTypeSource === 'RINEX_COMMENT'
+                                  ? 'Anten ölçü türü RINEX verisinden otomatik olarak okundu'
+                                  : 'Anten ölçü türü kullanıcı tarafından onaylandı'
+                              }
+                            >
+                              {st.antenna?.heightType === 'slant' ? 'Eğik (Sehpa)' : 'Düşey (Pilye)'}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditModal(st)}
+                              className="text-[10px] font-sans font-semibold text-slate-700 underline hover:text-slate-950 cursor-pointer"
+                              title="RINEX verisinde ölçü türü tanımlı değil. Onaylamak için tıklayınız."
+                            >
+                              Onay Gerekli (Seç)
+                            </button>
+                          )}
                         </div>
                       </td>
 
-                      {/* 8. Yükseklik Tipi */}
-                      <td className="py-2 px-1.5 text-center whitespace-nowrap">
-                        {isStationHeightTypeConfirmed(st) ? (
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                              st.antenna?.heightType === 'slant'
-                                ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                                : 'bg-sky-100 text-sky-800 border border-sky-300'
-                            }`}
-                            title={
-                              st.antenna?.heightTypeSource === 'RINEX_COMMENT'
-                                ? 'Anten ölçü türü RINEX verisinden otomatik olarak okundu'
-                                : 'Anten ölçü türü kullanıcı tarafından onaylandı'
-                            }
-                          >
-                            {st.antenna?.heightType === 'slant' ? 'Eğik (Sehpa)' : 'Düşey (Pilye)'}
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditModal(st)}
-                            className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-400 cursor-pointer inline-flex items-center gap-1 transition"
-                            title="RINEX verisinde ölçü türü tanımlı değil. Onaylamak için tıklayınız."
-                          >
-                            <AlertTriangle className="w-3 h-3 text-amber-700" />
-                            <span>Onay Gerekli (Seç)</span>
-                          </button>
-                        )}
-                      </td>
-
                       {/* 8b. Süre & Veri % */}
-                      <td className="py-2 px-1.5 text-center whitespace-nowrap">
+                      <td className="py-2 px-1.5 text-center border border-slate-200 whitespace-nowrap">
                         <div className="flex flex-col items-center gap-0.5">
-                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${
-                            durAssessment.status === 'BLOCKED'
-                              ? 'bg-rose-100 text-rose-900 border-rose-300'
-                              : durAssessment.status === 'SHORT_WARN'
-                              ? 'bg-amber-100 text-amber-900 border-amber-300'
-                              : 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                          }`}>
-                            {durAssessment.status === 'BLOCKED' ? '✖ ' : durAssessment.status === 'SHORT_WARN' ? '▲ ' : '● '}
+                          <span className="font-mono font-semibold text-slate-800">
                             {durAssessment.formattedDuration}
                           </span>
                           <span className="text-[10px] font-mono tabular-nums text-slate-500">
@@ -1466,29 +1426,29 @@ export const StationsAntennaTab: React.FC<Props> = ({
                       </td>
 
                       {/* 9. GPS Week Day */}
-                      <td className="py-2 px-1.5 text-center font-mono font-bold text-slate-800 whitespace-nowrap">
-                        <span className="bg-slate-100 text-slate-800 border border-slate-200 px-1.5 py-0.5 rounded text-[10px]">
-                          {gpsWeekDayStr}
-                        </span>
+                      <td className="py-2 px-1.5 text-center border border-slate-200 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                        {gpsWeekDayStr}
                       </td>
 
-                      {/* 10. Başlangıç Zamanı */}
-                      <td className="py-2 px-1.5 font-mono text-[10px] text-slate-700 whitespace-nowrap">
-                        {adjustDateStringToTimeZone(st.occupation?.firstEpochDate || st.observationDateStr, timeZone)}
+                      {/* 10. Başlangıç / Bitiş Zamanı (Alt alta) */}
+                      <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums text-[10px] text-slate-700 whitespace-nowrap">
+                        <div className="flex flex-col items-center gap-0.5 leading-tight">
+                          <span title="Başlangıç Zamanı">
+                            {adjustDateStringToTimeZone(st.occupation?.firstEpochDate || st.observationDateStr, timeZone)}
+                          </span>
+                          <span className="text-slate-500" title="Bitiş Zamanı">
+                            {adjustDateStringToTimeZone(st.occupation?.lastEpochDate, timeZone)}
+                          </span>
+                        </div>
                       </td>
 
-                      {/* 11. Bitiş Zamanı */}
-                      <td className="py-2 px-1.5 font-mono text-[10px] text-slate-700 whitespace-nowrap">
-                        {adjustDateStringToTimeZone(st.occupation?.lastEpochDate, timeZone)}
-                      </td>
-
-                      {/* 12. İşlem */}
-                      <td className="py-2 px-1.5 text-center whitespace-nowrap">
-                        <div className="flex items-center justify-center gap-1">
+                      {/* 11. İşlem */}
+                      <td className="py-2 px-1.5 text-center border border-slate-200 whitespace-nowrap">
+                        <div className="inline-flex items-center justify-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => handleOpenEditModal(st)}
-                            className="p-1 hover:bg-sky-100 rounded text-sky-600 hover:text-sky-800 cursor-pointer transition"
+                            className="p-1 text-slate-600 hover:text-slate-900 cursor-pointer transition"
                             title="Alet yüksekliği ve ölçüm özelliklerini düzenle"
                             aria-label="Düzenle"
                           >
@@ -1498,7 +1458,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => onDeleteStation(st.id)}
-                            className="p-1 hover:bg-rose-100 rounded text-slate-400 hover:text-rose-600 cursor-pointer transition"
+                            className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer transition"
                             title="Noktayı Sil"
                             aria-label="Noktayı Sil"
                           >
