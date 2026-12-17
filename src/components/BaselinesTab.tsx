@@ -8,7 +8,7 @@
  */
 
 import React, { useState, useMemo } from 'react';
-import { BaselineVector, Station, IgsSp3File } from '../types/gnss';
+import { BaselineVector, Station, IgsSp3File, JobConfig } from '../types/gnss';
 import {
   solveDoubleDifferenceBaselineAsync,
   DoubleDifferenceSolution,
@@ -38,12 +38,19 @@ import {
   Orbit,
 } from 'lucide-react';
 import { WorkerProgressMessage } from '../workers/gnssBaselineWorker';
-import { BroadcastEphemeris, IonoParameters, Sp3OrbitData } from '../utils/rinexNavParser';
+import { BroadcastEphemeris, IonoParameters, Sp3OrbitData, parseFullSp3File } from '../utils/rinexNavParser';
 import { getUncalibratedStations, getUnconfirmedHeightTypeStations } from '../utils/antennaCatalogManager';
+import {
+  getBlockedDurationStations,
+  getMissingVelocityStations,
+  computeCommonOverlapMinutes,
+  formatDurationHoursMinutes,
+} from '../utils/gnssQcGates';
 
 interface Props {
   baselines: BaselineVector[];
   stations: Record<string, Station>;
+  config?: JobConfig;
   ephemerisMap?: Record<string, BroadcastEphemeris[]>;
   sp3Orbit?: Sp3OrbitData | null;
   loadedSp3File?: IgsSp3File | null;
@@ -55,7 +62,7 @@ interface Props {
   onDeleteBaseline: (id: string) => void;
   onRunRtklibSimulation: () => void;
   onGenerateBaselines?: () => void;
-  onUploadNavFile?: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onSp3Loaded?: (sp3Data: Sp3OrbitData) => void;
   onUploadAtxFile?: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onNavigateTab?: (tab: string) => void;
   isWorkerProcessing?: boolean;
@@ -65,6 +72,7 @@ interface Props {
 export const BaselinesTab: React.FC<Props> = ({
   baselines,
   stations,
+  config,
   ephemerisMap = {},
   sp3Orbit = null,
   loadedSp3File = null,
@@ -76,7 +84,7 @@ export const BaselinesTab: React.FC<Props> = ({
   onDeleteBaseline,
   onRunRtklibSimulation,
   onGenerateBaselines,
-  onUploadNavFile,
+  onSp3Loaded,
   onUploadAtxFile,
   onNavigateTab,
   isWorkerProcessing = false,
@@ -85,14 +93,43 @@ export const BaselinesTab: React.FC<Props> = ({
   const stationList = Object.values(stations);
   const stationCount = stationList.length;
 
+  const minSessionMinutes = config?.minSessionMinutes ?? 60;
+  const zwdThresholdKm = config?.zwdThresholdKm ?? 15;
+  const enableSolidEarthTide = config?.enableSolidEarthTide ?? true;
+
   const uncalibratedStations = useMemo(() => {
     return getUncalibratedStations(stations);
   }, [stations]);
   const unconfirmedHeightStations = useMemo(() => {
     return getUnconfirmedHeightTypeStations(stations);
   }, [stations]);
-  const isSolveBlocked = uncalibratedStations.length > 0 || unconfirmedHeightStations.length > 0;
-  const hasOrbit = !!sp3Orbit || Object.keys(ephemerisMap).length > 0;
+  const blockedDurationStations = useMemo(() => {
+    return getBlockedDurationStations(stations, minSessionMinutes);
+  }, [stations, minSessionMinutes]);
+  const missingVelocityStations = useMemo(() => {
+    return getMissingVelocityStations(stations, config);
+  }, [stations, config]);
+
+  const hasSp3Orbit = !!sp3Orbit;
+  const isSolveBlocked =
+    uncalibratedStations.length > 0 ||
+    unconfirmedHeightStations.length > 0 ||
+    blockedDurationStations.length > 0 ||
+    missingVelocityStations.length > 0 ||
+    !hasSp3Orbit;
+
+  const insufficientOverlapPairs = useMemo(() => {
+    if (stationList.length < 2) return 0;
+    let skipped = 0;
+    for (let i = 0; i < stationList.length; i++) {
+      for (let j = i + 1; j < stationList.length; j++) {
+        if (computeCommonOverlapMinutes(stationList[i], stationList[j]) < minSessionMinutes) {
+          skipped++;
+        }
+      }
+    }
+    return skipped;
+  }, [stationList, minSessionMinutes]);
 
   const [selectedBaselineId, setSelectedBaselineId] = useState<string>(baselines[0]?.id || '');
   const [filterType, setFilterType] = useState<'ALL' | 'FIX' | 'FLOAT'>('ALL');
@@ -150,10 +187,35 @@ export const BaselinesTab: React.FC<Props> = ({
     });
   };
 
+  const handleSp3FileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      let text = '';
+      if (file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip')) {
+        const ds = new DecompressionStream('gzip');
+        const stream = file.stream().pipeThrough(ds);
+        text = await new Response(stream).text();
+      } else {
+        text = await file.text();
+      }
+      const parsed = text ? parseFullSp3File(text, file.name) : null;
+      if (parsed && onSp3Loaded) {
+        onSp3Loaded(parsed);
+        setSolverNotice(null);
+      } else {
+        setSolverNotice('Geçerli bir IGS .SP3 hassas yörünge dosyası tespit edilemedi.');
+      }
+    } catch (err: any) {
+      setSolverNotice(`SP3 okuma hatası: ${err?.message || err}`);
+    }
+    e.target.value = '';
+  };
+
   // Open single baseline solver
   const handleOpenSolver = async () => {
-    if (!hasOrbit) {
-      setSolverNotice('Gerçek çift fark baz çözümü için önce IGS .SP3 veya RINEX Navigasyon (.nav/.n/.g) dosyası yükleyiniz.');
+    if (!hasSp3Orbit) {
+      setSolverNotice('Gerçek çift fark baz çözümü için yalnızca IGS Hassas Yörünge (.SP3) dosyası kabul edilmektedir.');
       return;
     }
     setSolverNotice(null);
@@ -172,6 +234,9 @@ export const BaselinesTab: React.FC<Props> = ({
           iono: ionoParams,
           elevationMaskDeg: elevationMask,
           frequencies,
+          zwdThresholdKm,
+          enableSolidEarthTide,
+          minSessionMinutes,
         });
         setSingleSolution(sol);
       } finally {
@@ -192,6 +257,9 @@ export const BaselinesTab: React.FC<Props> = ({
           iono: ionoParams,
           elevationMaskDeg: elevationMask,
           frequencies,
+          zwdThresholdKm,
+          enableSolidEarthTide,
+          minSessionMinutes,
         });
         setSingleSolution(sol);
       } finally {
@@ -220,6 +288,7 @@ export const BaselinesTab: React.FC<Props> = ({
       qzx: singleSolution.covMatrix.qzx,
       solutionType: singleSolution.status,
       ratio: singleSolution.ratio,
+      fixedAmbiguityPct: singleSolution.fixedAmbiguityPct,
       rms: singleSolution.rmsMeters,
       durationMin: singleSolution.durationMin,
       satellites: singleSolution.commonSatellites.length,
@@ -228,6 +297,9 @@ export const BaselinesTab: React.FC<Props> = ({
       frequencyMode: singleSolution.frequencyMode,
       commonEpochs: singleSolution.commonEpochs,
       cycleSlips: singleSolution.cycleSlips,
+      zwdEstimatedMm: singleSolution.zwdEstimatedMm,
+      tideCorrectionApplied: singleSolution.tideCorrectionApplied,
+      lowAmbiguityDownweighted: singleSolution.fixedAmbiguityPct !== undefined && singleSolution.fixedAmbiguityPct < 50,
       pivotSatellite: singleSolution.pivotSatellite,
       diagnostics: singleSolution.diagnostics,
     };
@@ -258,18 +330,17 @@ export const BaselinesTab: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            {onUploadNavFile && (
+            {onSp3Loaded && (
               <label
-                className="px-3 py-2 text-xs font-semibold bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
-                title="GPS (.n/.nav), GLONASS (.g) veya Karma (.p/.rnx) Navigasyon Efemerisi Yükle"
+                className="px-3 py-2 text-xs font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
+                title="Yalnızca IGS Hassas Yörünge (.SP3 / .sp3.gz) Yükle"
               >
-                <Orbit className="w-3.5 h-3.5 text-indigo-600" />
-                <span>RINEX Nav (.nav/.n/.g)</span>
+                <Orbit className="w-3.5 h-3.5 text-amber-600" />
+                <span>{loadedSp3File ? '.SP3 Değiştir' : 'IGS .SP3 Yükle'}</span>
                 <input
                   type="file"
-                  multiple
-                  accept=".nav,.n,.g,.p,.rnx,.NAV,.N,.G,.P,.RNX,.23n,.24n,.25n,.26n,.23g,.24g,.25g,.26g,.23p,.24p,.25p,.26p"
-                  onChange={onUploadNavFile}
+                  accept=".sp3,.eph,.SP3,.gz,.Z"
+                  onChange={handleSp3FileUpload}
                   className="hidden"
                 />
               </label>
@@ -278,16 +349,8 @@ export const BaselinesTab: React.FC<Props> = ({
             {stationCount >= 2 && (
               <button
                 onClick={() => {
-                  if (uncalibratedStations.length > 0) {
-                    setSolverNotice(
-                      `Baz çözümü engellendi: ${uncalibratedStations.map((s) => s.name).join(', ')} istasyonunun ANTEX anten kalibrasyonu eksiktir. Lütfen önce ATX dosyasını yükleyin.`
-                    );
-                    return;
-                  }
-                  if (unconfirmedHeightStations.length > 0) {
-                    setSolverNotice(
-                      `Baz çözümü engellendi: ${unconfirmedHeightStations.map((s) => s.name).join(', ')} istasyonlarında anten ölçü türü (Düşey/Eğik) onaylanmamıştır.`
-                    );
+                  if (isSolveBlocked) {
+                    setSolverNotice('Baz çözümü öncesinde SP3 yörünge, anten kalibrasyonu, ölçü türü, ≥60 dk oturum ve hız vektörü koşullarını tamamlayınız.');
                     return;
                   }
                   void handleOpenSolver();
@@ -298,7 +361,7 @@ export const BaselinesTab: React.FC<Props> = ({
                     ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60'
                     : 'bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300 cursor-pointer'
                 }`}
-                title={isSolveBlocked ? 'Baz çözümü engellendi: Anten kalibrasyonu veya ölçü türü onayı eksik' : 'İki istasyon seçerek gerçek RINEX çift fark baz çözümü yapın'}
+                title={isSolveBlocked ? 'Baz çözümü için eksik ön koşulları tamamlayınız' : 'İki istasyon seçerek gerçek RINEX çift fark baz çözümü yapın'}
               >
                 <Plus className="w-3.5 h-3.5 text-sky-600" />
                 <span>Tekil Baz Çöz</span>
@@ -314,7 +377,7 @@ export const BaselinesTab: React.FC<Props> = ({
                     ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
                     : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
                 }`}
-                title="Yüklü istasyonlar arasındaki tüm ağ bazlarını gerçek RINEX ve LAMBDA motoru ile çözer"
+                title="Yüklü istasyonlar arasındaki tüm ağ bazlarını gerçek RINEX, SP3 ve LAMBDA motoru ile çözer"
               >
                 <Play className="w-3.5 h-3.5" />
                 <span>{isWorkerProcessing ? 'Çözülüyor...' : 'Ağ Bazlarını Çöz'}</span>
@@ -418,6 +481,69 @@ export const BaselinesTab: React.FC<Props> = ({
           </div>
         )}
 
+        {/* Blocked Duration Gate Banner */}
+        {blockedDurationStations.length > 0 && (
+          <div className="mt-3 p-4 bg-rose-50 border border-rose-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-rose-950">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="text-sm font-bold text-rose-950">
+                  ✖ Baz Çözümü Bloke Edildi ({blockedDurationStations.length} İstasyon &lt; {minSessionMinutes} dk)
+                </h4>
+                <p className="text-xs text-rose-900 leading-relaxed">
+                  Minimum {minSessionMinutes} dakika gözlem şartını sağlamayan istasyonlar: <strong className="font-mono">{blockedDurationStations.map((s) => `${s.name} (${formatDurationHoursMinutes(computeCommonOverlapMinutes(s, s))})`).join(', ')}</strong>.
+                </p>
+              </div>
+            </div>
+            {onNavigateTab && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('stations')}
+                className="shrink-0 px-3.5 py-2 bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 rounded-lg text-xs font-bold transition cursor-pointer"
+              >
+                İstasyonları Kontrol Et &rarr;
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Mandatory Velocity Gate Banner for Fixed/CORS Stations */}
+        {missingVelocityStations.length > 0 && (
+          <div className="mt-3 p-4 bg-indigo-50 border border-indigo-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-indigo-950">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                <Activity className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="text-sm font-bold text-indigo-950">
+                  ▲ Sabit (CORS) İstasyon Hız Vektörü Girilmesi Zorunlu ({missingVelocityStations.length} Sabit İstasyon)
+                </h4>
+                <p className="text-xs text-indigo-900 leading-relaxed">
+                  Hız vektörü (Ve/Vn/Vu) girilmemiş sabit noktalar: <strong className="font-mono">{missingVelocityStations.map((s) => s.name).join(', ')}</strong>. Sabit istasyon hızları girildiğinde gezici (Rover) noktaların hızları IDW ile otomatik hesaplanır.
+                </p>
+              </div>
+            </div>
+            {onNavigateTab && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('stations')}
+                className="shrink-0 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition cursor-pointer"
+              >
+                Sabit Hızları Gir &rarr;
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Insufficient Common Overlap Info */}
+        {insufficientOverlapPairs > 0 && (
+          <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 font-medium">
+            ▲ Ortak gözlem süresi {minSessionMinutes} dakikanın altında kalan <strong>{insufficientOverlapPairs}</strong> baz çifti otomatik olarak çözüm dışı bırakılır.
+          </div>
+        )}
+
         {/* Live Web Worker Baseline Processing Banner */}
         {isWorkerProcessing && (
           <div className="mt-4 p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2.5">
@@ -442,32 +568,30 @@ export const BaselinesTab: React.FC<Props> = ({
               <span>
                 Çözüm: <strong className="text-emerald-950">{workerProgress?.status || 'HESAPLANIYOR'}</strong> (Ratio: {workerProgress?.ratio?.toFixed(1) || '...'})
               </span>
-              <span>IS-GPS-200 Yörünge Efemerisi &amp; LAMBDA Tamsayı Belirsizlik Çözümü Aktif</span>
+              <span>IGS .SP3 Hassas Yörünge &amp; LAMBDA Tamsayı Belirsizlik Çözümü Aktif</span>
             </div>
           </div>
         )}
 
-        {/* Ephemeris / SP3 Orbit Status Badge */}
+        {/* SP3-Only Orbit Status Badge */}
         {!isWorkerProcessing && (
           <div
             className={`mt-3 p-2.5 rounded-xl text-xs flex items-center justify-between font-medium border ${
-              hasOrbit
-                ? 'bg-indigo-50/70 border-indigo-200 text-indigo-950'
+              hasSp3Orbit
+                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
                 : 'bg-amber-50 border-amber-300 text-amber-950'
             }`}
           >
             <div className="flex items-center gap-2">
-              <Orbit className={`w-4 h-4 ${hasOrbit ? 'text-indigo-600' : 'text-amber-600'}`} />
+              <Orbit className={`w-4 h-4 ${hasSp3Orbit ? 'text-emerald-600' : 'text-amber-600'}`} />
               <span>
                 {loadedSp3File
-                  ? `IGS .SP3 Hassas Yörünge Aktif: ${loadedSp3File.fileName} (${loadedSp3File.satelliteCount} Uydu, 10-pt Lagrange)`
-                  : Object.keys(ephemerisMap).length > 0
-                  ? `Broadcast Navigasyon Efemerisi Yüklü: ${Object.keys(ephemerisMap).length} Uydu (GPS/GLONASS/Galileo)`
-                  : 'Gerçek çift fark baz çözümü için henüz .SP3 veya .NAV efemeris dosyası yüklenmedi.'}
+                  ? `● IGS .SP3 Hassas Yörünge Aktif: ${loadedSp3File.fileName} (${loadedSp3File.satelliteCount} Uydu, 10-pt Lagrange)`
+                  : '▲ Gerçek çift fark baz çözümü için yalnızca IGS Hassas Yörünge (.SP3) dosyası yüklenmelidir (.nav kabul edilmez).'}
               </span>
             </div>
             <span className="text-[10px] font-mono bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700">
-              {loadedSp3File ? 'SP3 < 2 cm' : Object.keys(ephemerisMap).length > 0 ? 'Broadcast Kepler/RK4' : 'Yörünge Bekleniyor'}
+              {loadedSp3File ? 'SP3 < 2 cm' : 'SP3 Zorunlu'}
             </span>
           </div>
         )}
@@ -551,7 +675,7 @@ export const BaselinesTab: React.FC<Props> = ({
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
-                <tr className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200">
+                <tr className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200 whitespace-nowrap">
                   <th className="py-2.5 px-3">Durum</th>
                   <th className="py-2.5 px-3">Baz ID</th>
                   <th className="py-2.5 px-3">Başlangıç → Bitiş</th>
@@ -560,22 +684,25 @@ export const BaselinesTab: React.FC<Props> = ({
                   <th className="py-2.5 px-3 text-right">ΔY (m)</th>
                   <th className="py-2.5 px-3 text-right">ΔZ (m)</th>
                   <th className="py-2.5 px-3 text-center">Çözüm</th>
+                  <th className="py-2.5 px-3 text-center">Belirsizlik (%)</th>
+                  <th className="py-2.5 px-3 text-center">Model / Atmosfer</th>
                   <th className="py-2.5 px-3 text-center">Ratio</th>
                   <th className="py-2.5 px-3 text-center">Ağda?</th>
                   <th className="py-2.5 px-3 text-center">İşlem</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
+              <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                 {filteredBaselines.length === 0 ? (
                   <tr>
-                    <td colSpan={11} className="py-10 text-center text-slate-400 font-sans">
-                      Henüz baz vektörü bulunmuyor. İstasyonları yükledikten sonra "Ağ Bazlarını Türet" veya "Tekil Baz Çöz" butonunu kullanınız.
+                    <td colSpan={13} className="py-10 text-center text-slate-400 font-sans">
+                      Henüz baz vektörü bulunmuyor. İstasyonları ve .SP3 yörüngesini yükledikten sonra &quot;Ağ Bazlarını Çöz&quot; veya &quot;Tekil Baz Çöz&quot; butonunu kullanınız.
                     </td>
                   </tr>
                 ) : (
                   filteredBaselines.map((b) => {
                     const isSelected = b.id === selectedBaselineId;
                     const isFix = b.solutionType === 'FIX';
+                    const isLowAmb = b.fixedAmbiguityPct !== undefined && b.fixedAmbiguityPct < 50;
 
                     return (
                       <tr
@@ -602,7 +729,7 @@ export const BaselinesTab: React.FC<Props> = ({
                             )}
                           </div>
                         </td>
-                        <td className="py-2.5 px-3 font-bold text-slate-800 font-sans">
+                        <td className="py-2.5 px-3 font-bold text-slate-800 font-sans whitespace-nowrap">
                           {b.fromId} → {b.toId}
                         </td>
                         <td className="py-2.5 px-3 text-right font-bold text-slate-900">
@@ -613,7 +740,7 @@ export const BaselinesTab: React.FC<Props> = ({
                         <td className="py-2.5 px-3 text-right text-slate-700">{b.dZ.toFixed(4)}</td>
                         <td className="py-2.5 px-3 text-center">
                           <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                               isFix
                                 ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                                 : b.diagnostics?.includes('LC')
@@ -624,6 +751,37 @@ export const BaselinesTab: React.FC<Props> = ({
                           >
                             {b.diagnostics?.includes('LC') ? 'LC (Iono-Free)' : b.solutionType}
                           </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                          {b.fixedAmbiguityPct !== undefined ? (
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                isLowAmb
+                                  ? 'bg-amber-100 text-amber-950 border-amber-300'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              }`}
+                              title={isLowAmb ? 'Faz belirsizliği çözme oranı %50 altında: Ağ dengelemesinde ağırlığı düşürülür' : 'Yeterli faz belirsizliği çözme oranı'}
+                            >
+                              {isLowAmb ? '▲ ' : '● '}
+                              %{b.fixedAmbiguityPct.toFixed(0)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-sans text-[10px] whitespace-nowrap">
+                          <div className="flex flex-col items-center gap-0.5">
+                            {b.zwdEstimatedMm !== undefined ? (
+                              <span className="font-mono text-indigo-800 font-semibold">
+                                ΔZWD: {b.zwdEstimatedMm.toFixed(1)} mm
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">Saastamoinen</span>
+                            )}
+                            {b.tideCorrectionApplied && (
+                              <span className="text-[9px] text-emerald-700 font-semibold">Gelgit ●</span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-2.5 px-3 text-center text-slate-800 font-bold">
                           {b.ratio ? b.ratio.toFixed(1) : '-'}
@@ -826,7 +984,7 @@ export const BaselinesTab: React.FC<Props> = ({
             <div className="p-5 border-b border-slate-100 bg-gradient-to-r from-slate-900 via-slate-800 to-sky-950 text-white flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sky-400">
-                  <Cpu className="w-5 h-5 animate-pulse" />
+                  <Cpu className="w-5 h-5" />
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-white">Tekil Çift Fark (Double Difference) Baz Çözücü</h3>

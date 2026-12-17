@@ -119,6 +119,24 @@ export const AdjustmentTab: React.FC<Props> = ({
           </div>
         )}
 
+        {/* Epoch Transform & Low Ambiguity Downweighting Notice */}
+        {adjustmentResult && (adjustmentResult.epochTransformApplied || (adjustmentResult.processingStandards?.downweightedBaselineCount ?? 0) > 0) && (
+          <div className="mt-3 p-3 bg-indigo-50 border border-indigo-200 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950">
+            <div className="flex flex-wrap items-center gap-3">
+              {adjustmentResult.epochTransformApplied && (
+                <span className="font-semibold font-mono tabular-nums">
+                  Epok Hız Dönüşümü: {(adjustmentResult.observationEpoch ?? 2025).toFixed(3)} &rarr; {(adjustmentResult.targetEpoch ?? 2005).toFixed(2)}
+                </span>
+              )}
+              {(adjustmentResult.processingStandards?.downweightedBaselineCount ?? 0) > 0 && (
+                <span className="font-semibold">
+                  ▲ Düşük Belirsizlikli (&lt;%50 Fixed) {adjustmentResult.processingStandards?.downweightedBaselineCount} bazın ağırlığı kovaryans ölçekleme ile düşürüldü.
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Baarda Outlier Alert & Quick Elimination Button */}
         {adjustmentResult && adjustmentResult.outliers.length > 0 && (
           <div className="mt-4 p-3 bg-rose-50 border border-rose-300 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">

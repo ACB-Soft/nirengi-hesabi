@@ -64,6 +64,7 @@ export interface FullRinexObservationResult {
   metadata: RinexHeaderMetadata;
   headerEndByte: number;
   epochs: ParsedRinexObsEpoch[];
+  rawFileEpochs: number;
 }
 
 /**
@@ -105,6 +106,168 @@ export async function readRinexHeaderChunk(
   };
 }
 
+const STANDARD_RINEX_HEADER_LABELS = new Set([
+  'RINEX VERSION / TYPE',
+  'PGM / RUN BY / DATE',
+  'COMMENT',
+  'MARKER NAME',
+  'MARKER NUMBER',
+  'MARKER TYPE',
+  'OBSERVER / AGENCY',
+  'REC # / TYPE / VERS',
+  'ANT # / TYPE',
+  'APPROX POSITION XYZ',
+  'ANTENNA: DELTA H/E/N',
+  'ANTENNA: DELTA X/Y/Z',
+  'ANTENNA: PHASECENTER',
+  'ANTENNA: B.SIGHT XYZ',
+  'ANTENNA: ZERODIR AZI',
+  'ANTENNA: ZERODIR XYZ',
+  'CENTER OF MASS: XYZ',
+  'WAVELENGTH FACT L1/2',
+  '# / TYPES OF OBSERV',
+  'SYS / # / OBS TYPES',
+  'SIGNAL STRENGTH UNIT',
+  'INTERVAL',
+  'TIME OF FIRST OBS',
+  'TIME OF LAST OBS',
+  'RCV CLOCK OFFS APPL',
+  'SYS / DCBS APPLIED',
+  'SYS / PCVS APPLIED',
+  'SYS / SCALE FACTOR',
+  'SYS / PHASE SHIFT',
+  'GLONASS SLOT / FRQ #',
+  'GLONASS COD/PHS/BIS',
+  'LEAP SECONDS',
+  '# OF SATELLITES',
+  'PRN / # OF OBS',
+  'END OF HEADER',
+]);
+
+function normalizeRinexTextAsciiUpper(raw: string): string {
+  return raw
+    .replace(/[İı]/g, 'I')
+    .replace(/[Ğğ]/g, 'G')
+    .replace(/[Şş]/g, 'S')
+    .replace(/[Üü]/g, 'U')
+    .replace(/[Öö]/g, 'O')
+    .replace(/[Çç]/g, 'C')
+    .toUpperCase()
+    .replace(/\bS\.?H\.?M\.?P\.?\b/g, 'SHMP')
+    .replace(/\bA\.?R\.?P\.?\b/g, 'ARP')
+    .replace(/\bB\.?A\.?P\.?\b/g, 'BAP')
+    .replace(/\bB\.?A\.?M\.?\b/g, 'BAM');
+}
+
+export function detectAntennaHeightTypeFromText(rawText: string): 'vertical' | 'slant' | undefined {
+  if (!rawText || !rawText.trim()) return undefined;
+
+  const upper = normalizeRinexTextAsciiUpper(rawText);
+  const spaced = upper
+    .replace(/[_\-/=:()[\],;]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Explicit conversion note: raw slant already reduced to vertical ARP in DELTA H/E/N
+  if (/(?:REDUCED|CONVERTED|TRANSFORMED|INDIRGENMIS|CEVRILMIS)\s+TO\s+(?:TRUE\s+)?(?:VERTICAL|VERT|ARP)\b/.test(spaced)) {
+    return 'vertical';
+  }
+
+  // Strict single-letter height type declarations (e.g., "HEIGHT TYPE: S", "ANT HT: 1.850 (V)")
+  if (
+    /(?:HEIGHT|HT|MEAS(?:UREMENT|URED)?|OLCU|YUKSEKLIK)\s*(?:TYPE|MODE|METHOD|KIND|TURU|TUR|TIPI|TIP)?\s*(?::|=|\bIS\b|\bWAS\b)\s*S\b/.test(
+      upper
+    ) ||
+    /(?:HEIGHT|HT|DELTA\s*H|YUKSEKLIK|OLCU|\d+\.\d+\s*M?)\s*\(\s*S\s*\)/.test(upper)
+  ) {
+    return 'slant';
+  }
+  if (
+    /(?:HEIGHT|HT|MEAS(?:UREMENT|URED)?|OLCU|YUKSEKLIK)\s*(?:TYPE|MODE|METHOD|KIND|TURU|TUR|TIPI|TIP)?\s*(?::|=|\bIS\b|\bWAS\b)\s*V\b/.test(
+      upper
+    ) ||
+    /(?:HEIGHT|HT|DELTA\s*H|YUKSEKLIK|OLCU|\d+\.\d+\s*M?)\s*\(\s*V\s*\)/.test(upper)
+  ) {
+    return 'vertical';
+  }
+
+  // Explicit key-value height/measurement type keywords
+  if (
+    /\b(?:HEIGHT|HT|ANT(?:ENNA)?\s*(?:HEIGHT|HT)?|MEAS(?:URE(?:D|MENT)?)?|OLCU|YUKSEKLIK)\s*(?:TYPE|MODE|METHOD|KIND|TURU|TUR|TIPI|TIP)\s*(?:IS|WAS)?\s*(?:SLANT|SLANTED|SLANTING|SLHT|SHMP|EGIK|EGIMLI|CENTIK|SEHPA)\b/.test(
+      spaced
+    )
+  ) {
+    return 'slant';
+  }
+  if (
+    /\b(?:HEIGHT|HT|ANT(?:ENNA)?\s*(?:HEIGHT|HT)?|MEAS(?:URE(?:D|MENT)?)?|OLCU|YUKSEKLIK)\s*(?:TYPE|MODE|METHOD|KIND|TURU|TUR|TIPI|TIP)\s*(?:IS|WAS)?\s*(?:TRUE\s+VERTICAL|VERTICAL|VERT|ORTHO(?:METRIC)?|POLE|PILLAR|PILYE|JALON|DUSEY|DIK|DIRECT|ARP|BAP|BAM)\b/.test(
+      spaced
+    )
+  ) {
+    return 'vertical';
+  }
+
+  // Unambiguous slant indicators
+  if (
+    /\b(?:SLANT|SLANTED|SLANTING|SLANTHEIGHT|SLHT|SHMP|BUMPER|RUBBER\s+RING|MEASUR(?:ING|E)\s+(?:LINE|RING|PLATE|EDGE)|TO\s+(?:THE\s+)?(?:EDGE|OUTER\s+EDGE|NOTCH|SHMP|BUMPER)|TOP\s+OF\s+NOTCH|NOTCH|HEIGHT\s+HOOK|HORIZ(?:ONTAL)?\s+HOOK|TAPE\s+HOOK|EXTENSION\s+LEVER|LEVER\s+OF|EGIK|EGIMLI|CENTIK)\b/.test(
+      spaced
+    )
+  ) {
+    return 'slant';
+  }
+
+  // Unambiguous vertical / ARP / pole / bottom-of-mount indicators
+  if (
+    /\b(?:TRUE\s+VERTICAL|TRUEVERTICAL|VERTICAL|VERTICALHEIGHT|VERT|ORTHO(?:METRIC)?|BOTTOM\s+OF\s+(?:THE\s+)?(?:ANTENNA|ANT|MOUNT|MOUNTING|RECEIVER|SENSOR|POLE)|BASE\s+OF\s+(?:THE\s+)?ANTENNA|ANTENNA\s+(?:BASE|BOTTOM|MOUNT)|ANTENNA\s+REFERENCE\s+POINT|TO\s+(?:THE\s+)?(?:ARP|BAP|BAM|BOTTOM)|AT\s+(?:THE\s+)?ARP|POLE\s+HEIGHT|POLE|PILLAR|PILYE|JALON|DUSEY|DIRECT\s+HEIGHT)\b/.test(
+      spaced
+    )
+  ) {
+    return 'vertical';
+  }
+
+  // Contextual indicators requiring height/measurement wording on the same line
+  const hasHeightContext = /\b(?:ANT|ANTENNA|HEIGHT|HT|MEAS|MEASURED|DELTA\s*H|OLCU|YUKSEKLIK|TURU|MODE|METHOD)\b/.test(
+    spaced
+  );
+  if (hasHeightContext) {
+    if (/\b(?:SEHPA|HOOK)\b/.test(spaced)) {
+      return 'slant';
+    }
+    if (
+      /\bDIK\b/.test(spaced) ||
+      (/(?:MEASURED|MEAS|HEIGHT|HT|TO|FROM|ABOVE|TYPE|REF)\b.*\b(?:ARP|BAP|BAM)\b/.test(spaced) &&
+        !/\b(?:OFFSET|PCO|PCV|ANTEX)\b/.test(spaced)) ||
+      /(?:MEASURED|MEAS|TO|FROM)\s+.*?\b(?:L1\s+)?PHASE\s+CENT(?:ER|RE)\b/.test(spaced)
+    ) {
+      return 'vertical';
+    }
+  }
+
+  return undefined;
+}
+
+function extractRinexHeaderLine(line: string): { label: string; data: string } | null {
+  if (!line || !line.trim()) return null;
+  if (line.length >= 60) {
+    const label = line.substring(60).trim().toUpperCase();
+    const data = line.substring(0, 60);
+    if (STANDARD_RINEX_HEADER_LABELS.has(label) || /COMMENT|ANT|HEIGHT|MEAS|MARKER|OBSERVER|REC|APPROX|TIME|INTERVAL|LEAP|OBS|GLONASS/.test(label)) {
+      return { label, data };
+    }
+  }
+
+  const relaxedMatch = line.match(
+    /^(.*?)(?:\s{2,}|\t)(RINEX VERSION \/ TYPE|PGM \/ RUN BY \/ DATE|MARKER NAME|MARKER NUMBER|MARKER TYPE|OBSERVER \/ AGENCY|REC # \/ TYPE \/ VERS|ANT # \/ TYPE|APPROX POSITION XYZ|ANTENNA: DELTA H\/E\/N|ANTENNA: DELTA X\/Y\/Z|TIME OF FIRST OBS|TIME OF LAST OBS|INTERVAL|LEAP SECONDS|# \/ TYPES OF OBSERV|SYS \/ # \/ OBS TYPES|GLONASS SLOT \/ FRQ #|COMMENT|END OF HEADER)\s*$/i
+  );
+  if (relaxedMatch) {
+    return {
+      data: relaxedMatch[1],
+      label: relaxedMatch[2].toUpperCase(),
+    };
+  }
+  return null;
+}
+
 /**
  * Parses RINEX Header metadata thoroughly according to IGS RINEX v2/v3/v4 standard
  */
@@ -143,6 +306,7 @@ export function parseRinexHeaderMetadata(
   let leapSeconds: number | undefined;
   const obsTypesBySystem: Record<string, string[]> = {};
   const glonassSlotFreq: Record<number, number> = {};
+  const commentLines: string[] = [];
   let lastObsSys = 'G';
 
   const cleanName = fileName.replace(/\\/g, '/').split('/').pop() || '';
@@ -153,10 +317,10 @@ export function parseRinexHeaderMetadata(
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (line.length < 60) continue;
+    const parsedLine = extractRinexHeaderLine(line);
+    if (!parsedLine) continue;
 
-    const label = line.substring(60).trim();
-    const data = line.substring(0, 60);
+    const { label, data } = parsedLine;
 
     switch (label) {
       case 'RINEX VERSION / TYPE': {
@@ -226,6 +390,14 @@ export function parseRinexHeaderMetadata(
         if (parts.length >= 1 && !isNaN(parts[0])) deltaH = parts[0];
         if (parts.length >= 2 && !isNaN(parts[1])) deltaE = parts[1];
         if (parts.length >= 3 && !isNaN(parts[2])) deltaN = parts[2];
+        const trailingText = data.replace(/^[\s+\-.0-9eEdD]+/, '').trim();
+        if (trailingText) {
+          const inlineType = detectAntennaHeightTypeFromText(trailingText);
+          if (inlineType) {
+            detectedHeightType = inlineType;
+            heightTypeSource = 'RINEX_COMMENT';
+          }
+        }
         break;
       }
 
@@ -306,18 +478,39 @@ export function parseRinexHeaderMetadata(
       }
 
       case 'COMMENT': {
-        const commentUpper = data.toUpperCase();
-        const isAntHeightComment =
-          /ANT|HEIGHT|MEAS|BUMPER|SHMP|ARP|POLE|SLANT|VERT|PILLAR|EGIK|EĞİK|DUSEY|DÜŞEY/.test(commentUpper);
-        if (isAntHeightComment) {
-          if (/\b(SLANT|SHMP|BUMPER|SLANT HEIGHT|TO EDGE|TO NOTCH|EĞİK|EGIK)\b/.test(commentUpper)) {
-            detectedHeightType = 'slant';
-            heightTypeSource = 'RINEX_COMMENT';
-          } else if (/\b(VERTICAL|VERT|TRUE VERTICAL|BOTTOM OF ANTENNA|TO ARP|POLE|PILLAR|DÜŞEY|DUSEY)\b/.test(commentUpper)) {
-            detectedHeightType = 'vertical';
+        const trimmedComment = data.trim();
+        if (trimmedComment) commentLines.push(trimmedComment);
+        const detected = detectAntennaHeightTypeFromText(data);
+        if (detected) {
+          detectedHeightType = detected;
+          heightTypeSource = 'RINEX_COMMENT';
+        }
+        break;
+      }
+
+      default: {
+        if (
+          label.includes('COMMENT') ||
+          /ANT.*(?:HEIGHT|MEAS|TYPE|METHOD)|HEIGHT.*(?:TYPE|MODE|METHOD)/.test(label)
+        ) {
+          const detected = detectAntennaHeightTypeFromText(`${label} ${data}`);
+          if (detected) {
+            detectedHeightType = detected;
             heightTypeSource = 'RINEX_COMMENT';
           }
         }
+        break;
+      }
+    }
+  }
+
+  // Fallback for multi-line split COMMENT headers (e.g. method label on line 1, target on line 2)
+  if (heightTypeSource === 'UNSPECIFIED' && commentLines.length > 1) {
+    for (let k = 0; k < commentLines.length - 1; k++) {
+      const pairDetected = detectAntennaHeightTypeFromText(`${commentLines[k]} ${commentLines[k + 1]}`);
+      if (pairDetected) {
+        detectedHeightType = pairDetected;
+        heightTypeSource = 'RINEX_COMMENT';
         break;
       }
     }
@@ -584,6 +777,7 @@ export async function parseFullRinexObservations(
   const minIntervalSec = options?.minIntervalSec ?? 0;
 
   const epochs: ParsedRinexObsEpoch[] = [];
+  let rawFileEpochs = 0;
   let firstTAbs: number | null = null;
   let lastKeptTAbs = -Infinity;
 
@@ -663,6 +857,7 @@ export async function parseFullRinexObservations(
         }
 
         const gt = dateToGpsTime(yr, mo, da, hr, mi, se);
+        rawFileEpochs++;
         const keepThisEpoch = minIntervalSec <= 0 || gt.absGpsSec - lastKeptTAbs >= minIntervalSec - 1e-3;
         if (keepThisEpoch) lastKeptTAbs = gt.absGpsSec;
 
@@ -690,6 +885,32 @@ export async function parseFullRinexObservations(
       if (currentEpoch) {
         if (currentEpoch.skipLinesRemaining > 0) {
           currentEpoch.skipLinesRemaining--;
+          if (
+            (currentEpoch.flag === 3 || currentEpoch.flag === 4) &&
+            metadata.heightTypeSource === 'UNSPECIFIED'
+          ) {
+            const inlineHeader = extractRinexHeaderLine(line);
+            if (inlineHeader) {
+              if (inlineHeader.label === 'COMMENT') {
+                const detected = detectAntennaHeightTypeFromText(inlineHeader.data);
+                if (detected) {
+                  metadata.detectedHeightType = detected;
+                  metadata.heightTypeSource = 'RINEX_COMMENT';
+                }
+              } else if (inlineHeader.label === 'ANTENNA: DELTA H/E/N') {
+                const parts = inlineHeader.data.trim().split(/\s+/).map(Number);
+                if (metadata.deltaH === 0 && parts.length >= 1 && !isNaN(parts[0]) && parts[0] !== 0) {
+                  metadata.deltaH = parts[0];
+                }
+                const trailingText = inlineHeader.data.replace(/^[\s+\-.0-9eEdD]+/, '').trim();
+                const inlineType = trailingText ? detectAntennaHeightTypeFromText(trailingText) : undefined;
+                if (inlineType) {
+                  metadata.detectedHeightType = inlineType;
+                  metadata.heightTypeSource = 'RINEX_COMMENT';
+                }
+              }
+            }
+          }
           return;
         }
         if (!currentEpoch.keepThisEpoch) return;
@@ -733,6 +954,32 @@ export async function parseFullRinexObservations(
       // RINEX 2.xx parsing
       if (currentEpoch && currentEpoch.skipLinesRemaining > 0) {
         currentEpoch.skipLinesRemaining--;
+        if (
+          (currentEpoch.flag === 3 || currentEpoch.flag === 4) &&
+          metadata.heightTypeSource === 'UNSPECIFIED'
+        ) {
+          const inlineHeader = extractRinexHeaderLine(line);
+          if (inlineHeader) {
+            if (inlineHeader.label === 'COMMENT') {
+              const detected = detectAntennaHeightTypeFromText(inlineHeader.data);
+              if (detected) {
+                metadata.detectedHeightType = detected;
+                metadata.heightTypeSource = 'RINEX_COMMENT';
+              }
+            } else if (inlineHeader.label === 'ANTENNA: DELTA H/E/N') {
+              const parts = inlineHeader.data.trim().split(/\s+/).map(Number);
+              if (metadata.deltaH === 0 && parts.length >= 1 && !isNaN(parts[0]) && parts[0] !== 0) {
+                metadata.deltaH = parts[0];
+              }
+              const trailingText = inlineHeader.data.replace(/^[\s+\-.0-9eEdD]+/, '').trim();
+              const inlineType = trailingText ? detectAntennaHeightTypeFromText(trailingText) : undefined;
+              if (inlineType) {
+                metadata.detectedHeightType = inlineType;
+                metadata.heightTypeSource = 'RINEX_COMMENT';
+              }
+            }
+          }
+        }
         return;
       }
 
@@ -784,6 +1031,7 @@ export async function parseFullRinexObservations(
         }
 
         const gt = dateToGpsTime(yr, mo, da, hr, mi, se);
+        rawFileEpochs++;
         const keepThisEpoch = minIntervalSec <= 0 || gt.absGpsSec - lastKeptTAbs >= minIntervalSec - 1e-3;
         if (keepThisEpoch) lastKeptTAbs = gt.absGpsSec;
 
@@ -865,6 +1113,7 @@ export async function parseFullRinexObservations(
     metadata,
     headerEndByte,
     epochs,
+    rawFileEpochs,
   };
 }
 
@@ -881,6 +1130,18 @@ export async function sampleRinexObservations(
     maxEpochs: 1200,
     minIntervalSec: metadata.intervalSec && metadata.intervalSec >= 15 ? 0 : 15,
   });
+
+  if (
+    metadata.heightTypeSource === 'UNSPECIFIED' &&
+    fullObs.metadata.heightTypeSource === 'RINEX_COMMENT' &&
+    fullObs.metadata.detectedHeightType
+  ) {
+    metadata.detectedHeightType = fullObs.metadata.detectedHeightType;
+    metadata.heightTypeSource = 'RINEX_COMMENT';
+  }
+  if (metadata.deltaH === 0 && fullObs.metadata.deltaH !== 0) {
+    metadata.deltaH = fullObs.metadata.deltaH;
+  }
 
   const parsedEpochs = fullObs.epochs;
   if (parsedEpochs.length === 0) {
@@ -1049,10 +1310,20 @@ export async function sampleRinexObservations(
     return a.prn - b.prn;
   });
 
+  const totalCycleSlips = satellites.reduce((acc, s) => acc + (s.cycleSlips || 0), 0);
+  const hasDualFreq = satellites.some((s) => s.freqs.includes('L2') || s.freqs.includes('E5'));
+  const expectedRawEpochs = Math.max(1, Math.round(durationSeconds / Math.max(1, metadata.intervalSec || inferredInterval)) + 1);
+  const observedRawEpochs = fullObs.rawFileEpochs > 0 ? fullObs.rawFileEpochs : parsedEpochs.length;
+  const completenessPct = Math.min(100, Math.round((observedRawEpochs / expectedRawEpochs) * 1000) / 10);
+
   return {
     satellites,
     epochRecords: epochRecords.slice(0, 600),
     totalEpochs: parsedEpochs.length,
+    rawFileEpochs: observedRawEpochs,
+    completenessPct,
+    totalCycleSlips,
+    hasDualFreq,
     firstEpochSec: firstAbs,
     lastEpochSec: lastAbs,
     firstEpochDate: parsedEpochs[0].timestamp + ' GPS',
@@ -1112,6 +1383,10 @@ export async function parseRinexFile(
     durationSeconds: sampledOccupation.durationSeconds ?? 0,
     intervalSeconds: sampledOccupation.intervalSeconds ?? (metadata.intervalSec || 30),
     totalEpochs: sampledOccupation.totalEpochs ?? 0,
+    rawFileEpochs: sampledOccupation.rawFileEpochs ?? sampledOccupation.totalEpochs ?? 0,
+    completenessPct: sampledOccupation.completenessPct ?? 100,
+    totalCycleSlips: sampledOccupation.totalCycleSlips ?? 0,
+    hasDualFreq: sampledOccupation.hasDualFreq ?? false,
     constellations: sampledOccupation.constellations || [],
     satellites: sampledOccupation.satellites || [],
     epochRecords: sampledOccupation.epochRecords || [],
@@ -1166,6 +1441,7 @@ export function createStationFromSummary(
   const existingAnt = options.existingStation?.antenna;
   const isUserEdited = existingAnt?.isUserEdited || (existingAnt?.measuredHeight !== undefined && existingAnt.measuredHeight > 0 && metadata.deltaH === 0);
   const hasExplicitCommentType = metadata.heightTypeSource === 'RINEX_COMMENT' && !!metadata.detectedHeightType;
+  const isZeroCorsArp = pointType === 'CORS' && metadata.deltaH === 0 && !hasExplicitCommentType;
   const existingConfirmed = existingAnt?.heightTypeConfirmed === true || isUserEdited;
 
   const heightType =
@@ -1175,10 +1451,10 @@ export function createStationFromSummary(
       ? metadata.detectedHeightType!
       : 'vertical';
 
-  const heightTypeConfirmed = Boolean(existingConfirmed || hasExplicitCommentType);
+  const heightTypeConfirmed = Boolean(existingConfirmed || hasExplicitCommentType || isZeroCorsArp);
   const heightTypeSource: 'RINEX_COMMENT' | 'USER' | 'UNSPECIFIED' = existingConfirmed
     ? (existingAnt?.heightTypeSource || 'USER')
-    : hasExplicitCommentType
+    : hasExplicitCommentType || isZeroCorsArp
     ? 'RINEX_COMMENT'
     : 'UNSPECIFIED';
 
@@ -1232,6 +1508,17 @@ export function createStationFromSummary(
       calibrationSource: matchResult ? matchResult.source : undefined,
       rawRinexModel: metadata.antennaType || '',
     },
+    observationEpochDecimal: (() => {
+      const ds = (occupation?.firstEpochDate || metadata.firstObsTime || '').replace(' GPS', '').trim().replace(' ', 'T');
+      const parsedDate = new Date(ds);
+      if (!isNaN(parsedDate.getTime())) {
+        const y = parsedDate.getUTCFullYear();
+        const t0 = Date.UTC(y, 0, 1);
+        const t1 = Date.UTC(y + 1, 0, 1);
+        return Math.round((y + (parsedDate.getTime() - t0) / (t1 - t0)) * 10000) / 10000;
+      }
+      return undefined;
+    })(),
     observationDateStr: occupation?.firstEpochDate || metadata.firstObsTime,
     opfsFileName: summary.storedOpfsKey || metadata.fileName,
     hasRealObsData: occupation?.hasRealObsData || false,

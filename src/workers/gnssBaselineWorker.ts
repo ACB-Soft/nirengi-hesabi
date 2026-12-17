@@ -32,6 +32,7 @@ import { SppSolution, runSppForStation } from '../utils/gnssSpp';
 import { loadRinexFileFromOpfs } from '../utils/opfsStorage';
 import {
   calculateCorrectedAntennaHeight,
+  computeSolidEarthTideEcef,
   degToRad,
   ecefToGeodetic,
   enuToEcef,
@@ -58,6 +59,9 @@ export interface WorkerInputMessage {
     elevationMaskDeg?: number;
     ratioThreshold?: number;
     frequencies?: 'L1' | 'L1+L2' | 'Multi-GNSS';
+    zwdThresholdKm?: number;
+    enableSolidEarthTide?: boolean;
+    minSessionMinutes?: number;
   };
 }
 
@@ -406,19 +410,24 @@ export async function solveNativeBaselineAsync(
     elevationMaskDeg?: number;
     ratioThreshold?: number;
     frequencies?: 'L1' | 'L1+L2' | 'Multi-GNSS';
+    zwdThresholdKm?: number;
+    enableSolidEarthTide?: boolean;
+    minSessionMinutes?: number;
   }
 ): Promise<BaselineVector> {
   const elMaskDeg = context.elevationMaskDeg ?? 10.0;
   const elMaskRad = degToRad(elMaskDeg);
   const ratioThresh = context.ratioThreshold ?? 3.0;
+  const minSessionMin = context.minSessionMinutes ?? 60;
+  const zwdThresholdM = (context.zwdThresholdKm ?? 15) * 1000.0;
+  const applyTide = context.enableSolidEarthTide !== false;
   const hasSp3 = !!context.sp3Orbit;
-  const hasNav = !!(context.ephemerisMap && Object.keys(context.ephemerisMap).length > 0);
 
   const approxDX = toStn.x - fromStn.x;
   const approxDY = toStn.y - fromStn.y;
   const approxDZ = toStn.z - fromStn.z;
 
-  if (!hasSp3 && !hasNav) {
+  if (!hasSp3) {
     return makeFloatFallback(
       fromStn,
       toStn,
@@ -426,7 +435,8 @@ export async function solveNativeBaselineAsync(
       approxDX,
       approxDY,
       approxDZ,
-      'Uydu yörünge dosyası (.nav / .sp3) yüklenmediği için gerçek baz hattı hesaplanamadı.'
+      'Yalnızca IGS Hassas Yörünge (.SP3) ile baz çözümü yapılabilir; .SP3 dosyası yüklenmemiştir.',
+      { fixedAmbiguityPct: 0 }
     );
   }
 
@@ -464,7 +474,11 @@ export async function solveNativeBaselineAsync(
   }
 
   const paired = alignCommonEpochs(prepFrom.epochs, prepTo.epochs);
-  if (paired.length < 2) {
+  const rawOverlapMin =
+    paired.length >= 2
+      ? Math.round(((paired[paired.length - 1].tAbs - paired[0].tAbs) / 60.0) * 10) / 10
+      : 0;
+  if (paired.length < 2 || rawOverlapMin < minSessionMin) {
     return makeFloatFallback(
       fromStn,
       toStn,
@@ -472,10 +486,12 @@ export async function solveNativeBaselineAsync(
       approxDX,
       approxDY,
       approxDZ,
-      `Ortak zaman aralığında yeterli eşzamanlı epok bulunamadı (${paired.length} epok).`,
+      `Ortak oturum süresi yetersiz (${rawOverlapMin.toFixed(1)} dk < ${minSessionMin} dk zorunlu sınır).`,
       {
+        durationMin: rawOverlapMin,
         commonEpochs: paired.length,
-        orbitSource: hasSp3 ? 'SP3' : 'NAV',
+        orbitSource: 'SP3',
+        fixedAmbiguityPct: 0,
       }
     );
   }
@@ -516,11 +532,9 @@ export async function solveNativeBaselineAsync(
     roverInit[2] - baseMarker[2]
   );
 
-  // Use Dual-Freq L1+L2 when baseline >= 12 km if dual freq observations are widely present;
-  // for short baselines (< 12 km), dual L1 & L2 direct integer ambiguities give crispest LAMBDA fixing;
-  // for long baselines (>= 15 km), Ionosphere-Free Linear Combination (LC) eliminates 1st order iono delay.
+  // Use Dual-Freq L1+L2 when baseline is short/medium, and Ionosphere-Free LC + Relative ZWD when > 15 km
   const wantDualFreq = context.frequencies !== 'L1';
-  const useTropoZtd = initialDistM >= 12000;
+  const useTropoZtd = initialDistM > zwdThresholdM;
 
   // Determine whether L1+L2 data exists commonly
   let dualFreqCount = 0;
@@ -548,7 +562,9 @@ export async function solveNativeBaselineAsync(
   ];
   let bestLambdaResult: ReturnType<typeof solveLambda> | null = null;
   let finalRms = 0;
+  let finalZwdMm = 0;
   let totalCycleSlips = 0;
+  let fixedAmbiguityPct = 0;
   let lastPivotId = '-';
   let usedSp3Count = 0;
   let usedNavCount = 0;
@@ -723,11 +739,32 @@ export async function solveNativeBaselineAsync(
       const clkFrom = getEpochClockSec(prepFrom.spp, epFrom.absGpsSec, epFrom.clockOffsetSec);
       const clkTo = getEpochClockSec(prepTo.spp, epTo.absGpsSec, epTo.clockOffsetSec);
 
-      // Compute APC coordinates per band for Base & Rover
-      const baseApcL1 = computeStationApcEcef(baseMarker, baseGeo.lat, baseGeo.lon, fromStn, 'L1');
-      const baseApcL2 = computeStationApcEcef(baseMarker, baseGeo.lat, baseGeo.lon, fromStn, 'L2');
-      const rovApcL1 = computeStationApcEcef(roverPos, roverGeo.lat, roverGeo.lon, toStn, 'L1');
-      const rovApcL2 = computeStationApcEcef(roverPos, roverGeo.lat, roverGeo.lon, toStn, 'L2');
+      // Apply IERS Degree-2 Solid Earth Tide instantaneous crust displacement
+      const tideFrom = applyTide ? computeSolidEarthTideEcef(baseMarker, epFrom.absGpsSec) : [0, 0, 0];
+      const tideTo = applyTide ? computeSolidEarthTideEcef(roverPos, epTo.absGpsSec) : [0, 0, 0];
+      const baseMarkerInst: [number, number, number] = [
+        baseMarker[0] + tideFrom[0],
+        baseMarker[1] + tideFrom[1],
+        baseMarker[2] + tideFrom[2],
+      ];
+      const roverPosInst: [number, number, number] = [
+        roverPos[0] + tideTo[0],
+        roverPos[1] + tideTo[1],
+        roverPos[2] + tideTo[2],
+      ];
+
+      // Compute APC coordinates per band for Base & Rover (including tide displacement)
+      const baseApcL1 = computeStationApcEcef(baseMarkerInst, baseGeo.lat, baseGeo.lon, fromStn, 'L1');
+      const baseApcL2 = computeStationApcEcef(baseMarkerInst, baseGeo.lat, baseGeo.lon, fromStn, 'L2');
+      const rovApcL1 = computeStationApcEcef(roverPosInst, roverGeo.lat, roverGeo.lon, toStn, 'L1');
+      const rovApcL2 = computeStationApcEcef(roverPosInst, roverGeo.lat, roverGeo.lon, toStn, 'L2');
+
+      // WET-GMF / Niell continued-fraction tropospheric wet mapping function
+      const wetMapFn = (elR: number) => {
+        const s = Math.max(0.10, Math.sin(elR));
+        const t = Math.max(0.08, Math.tan(elR));
+        return 1.0 / (s + 0.00143 / (t + 0.0445));
+      };
 
       interface EpochSatObs {
         prn: string;
@@ -800,7 +837,7 @@ export async function solveNativeBaselineAsync(
         if (topoFrom.elRad < elMaskRad || topoTo.elRad < elMaskRad) continue;
 
         const tropoFrom = computeSaastamoinenTropo(baseGeo.h, topoFrom.elRad);
-        const tropoTo = computeSaastamoinenTropo(roverGeo.h, topoTo.elRad) + dZtd / Math.max(0.15, Math.sin(topoTo.elRad));
+        const tropoTo = computeSaastamoinenTropo(roverGeo.h, topoTo.elRad) + dZtd * wetMapFn(topoTo.elRad);
 
         const kScale1 = Math.pow(GPS_L1_FREQ / freqInfo.f1Hz, 2);
         const ionoFrom1 = computeKlobucharIonoDelay(baseGeo.lat, baseGeo.lon, topoFrom.azRad, topoFrom.elRad, tRxFrom, context.iono) * kScale1;
@@ -994,7 +1031,7 @@ export async function solveNativeBaselineAsync(
             const hy = -(sec.losRov[1] - pivot.losRov[1]);
             const hz = -(sec.losRov[2] - pivot.losRov[2]);
             const hztd = useTropoZtd
-              ? 1.0 / Math.max(0.15, Math.sin(sec.elRad)) - 1.0 / Math.max(0.15, Math.sin(pivot.elRad))
+              ? wetMapFn(sec.elRad) - wetMapFn(pivot.elRad)
               : 0;
 
             const ddCode = sCode - pCode;
@@ -1044,7 +1081,7 @@ export async function solveNativeBaselineAsync(
               const hy = -(sec.losRov[1] - pivLC.losRov[1]);
               const hz = -(sec.losRov[2] - pivLC.losRov[2]);
               const hztd = useTropoZtd
-                ? 1.0 / Math.max(0.15, Math.sin(sec.elRad)) - 1.0 / Math.max(0.15, Math.sin(pivLC.elRad))
+                ? wetMapFn(sec.elRad) - wetMapFn(pivLC.elRad)
                 : 0;
 
               const hGeoCorr = geomDot(hx, hy, hz, hztd);
@@ -1117,7 +1154,7 @@ export async function solveNativeBaselineAsync(
             const hy = -(sec.losRov[1] - pivot.losRov[1]);
             const hz = -(sec.losRov[2] - pivot.losRov[2]);
             const hztd = useTropoZtd
-              ? 1.0 / Math.max(0.15, Math.sin(sec.elRad)) - 1.0 / Math.max(0.15, Math.sin(pivot.elRad))
+              ? wetMapFn(sec.elRad) - wetMapFn(pivot.elRad)
               : 0;
 
             const ddCode = sec.sdCode1 - pivot.sdCode1;
@@ -1164,7 +1201,7 @@ export async function solveNativeBaselineAsync(
             const hy = -(sec.losRov[1] - pivot.losRov[1]);
             const hz = -(sec.losRov[2] - pivot.losRov[2]);
             const hztd = useTropoZtd
-              ? 1.0 / Math.max(0.15, Math.sin(sec.elRad)) - 1.0 / Math.max(0.15, Math.sin(pivot.elRad))
+              ? wetMapFn(sec.elRad) - wetMapFn(pivot.elRad)
               : 0;
 
             const hGeoCorr = geomDot(hx, hy, hz, hztd);
@@ -1254,7 +1291,7 @@ export async function solveNativeBaselineAsync(
               const hy = -(sec.losRov[1] - piv2.losRov[1]);
               const hz = -(sec.losRov[2] - piv2.losRov[2]);
               const hztd = useTropoZtd
-                ? 1.0 / Math.max(0.15, Math.sin(sec.elRad)) - 1.0 / Math.max(0.15, Math.sin(piv2.elRad))
+                ? wetMapFn(sec.elRad) - wetMapFn(piv2.elRad)
                 : 0;
 
               const hGeoCorr = geomDot(hx, hy, hz, hztd);
@@ -1379,6 +1416,13 @@ export async function solveNativeBaselineAsync(
       }
     }
 
+    finalZwdMm = useTropoZtd ? Math.round(xVec[3] * 10000) / 10 : 0;
+
+    // Compute Ambiguity Resolution Success Percentage (% Fixed)
+    const totalIntStates = ambigMeta.filter((m) => m.isIntegerCandidate).length;
+    const grpCount = Math.max(1, Array.from(latestActiveBySysBand.keys()).filter((k) => !k.startsWith('R_')).length);
+    const totalCandidateDd = Math.max(ddFloatAmbigs.length, Math.max(1, totalIntStates - grpCount));
+
     if (!useIonoFree && ddFloatAmbigs.length >= 3) {
       const mAmb = ddFloatAmbigs.length;
       const Qaa: number[][] = Array.from({ length: mAmb }, () => new Array(mAmb).fill(0));
@@ -1412,6 +1456,29 @@ export async function solveNativeBaselineAsync(
       ];
 
       bestLambdaResult = solveLambda(ddFloatAmbigs, Qaa, bHatDelta, Qba, finalQbb);
+
+      if (bestLambdaResult.status === 'FIX' && bestLambdaResult.ratio >= ratioThresh) {
+        fixedAmbiguityPct = Math.min(100, Math.round((mAmb / totalCandidateDd) * 1000) / 10);
+      } else {
+        let nearIntCount = 0;
+        for (let a = 0; a < mAmb; a++) {
+          const frac = Math.abs(ddFloatAmbigs[a] - Math.round(ddFloatAmbigs[a]));
+          const stdCyc = Math.sqrt(Math.max(0, Qaa[a][a]));
+          if (frac < 0.22 && stdCyc < 0.45) nearIntCount++;
+        }
+        fixedAmbiguityPct = Math.min(48.0, Math.round((nearIntCount / totalCandidateDd) * 1000) / 10);
+      }
+    } else if (useIonoFree) {
+      // Evaluate converged LC double-difference ambiguity states (std < 0.12 m)
+      let convergedLc = 0;
+      for (let a = 0; a < ddRows.length; a++) {
+        const idxPos = ddRows[a].indexOf(1.0);
+        const idxNeg = ddRows[a].indexOf(-1.0);
+        const ddVarM = Math.max(0, (P[idxPos][idxPos] + P[idxNeg][idxNeg] - 2.0 * P[idxPos][idxNeg]) * varScale);
+        if (Math.sqrt(ddVarM) < 0.12) convergedLc++;
+      }
+      const rawLcPct = ddRows.length > 0 ? (convergedLc / Math.max(ddRows.length, totalCandidateDd)) * 100 : 0;
+      fixedAmbiguityPct = finalRms < 0.04 ? Math.min(100, Math.round(rawLcPct * 10) / 10) : Math.min(45.0, Math.round(rawLcPct * 10) / 10);
     }
 
     break;
@@ -1424,23 +1491,26 @@ export async function solveNativeBaselineAsync(
   ];
 
   const isFix =
-    !useIonoFree &&
-    !!bestLambdaResult &&
-    bestLambdaResult.status === 'FIX' &&
-    bestLambdaResult.ratio >= ratioThresh &&
-    !!bestLambdaResult.fixedBaselineDelta;
+    (!useIonoFree &&
+      !!bestLambdaResult &&
+      bestLambdaResult.status === 'FIX' &&
+      bestLambdaResult.ratio >= ratioThresh &&
+      !!bestLambdaResult.fixedBaselineDelta) ||
+    (useIonoFree && finalRms < 0.035 && fixedAmbiguityPct >= 50);
 
-  const finalDelta = isFix ? bestLambdaResult!.fixedBaselineDelta! : floatDelta;
-  const finalCov = isFix && bestLambdaResult?.fixedCovariance
-    ? bestLambdaResult.fixedCovariance
-    : {
-        qxx: Math.max(1e-8, finalQbb[0][0]),
-        qyy: Math.max(1e-8, finalQbb[1][1]),
-        qzz: Math.max(1e-8, finalQbb[2][2]),
-        qxy: finalQbb[0][1],
-        qyz: finalQbb[1][2],
-        qzx: finalQbb[2][0],
-      };
+  const finalDelta =
+    !useIonoFree && isFix && bestLambdaResult?.fixedBaselineDelta ? bestLambdaResult.fixedBaselineDelta : floatDelta;
+  const finalCov =
+    !useIonoFree && isFix && bestLambdaResult?.fixedCovariance
+      ? bestLambdaResult.fixedCovariance
+      : {
+          qxx: Math.max(1e-8, finalQbb[0][0]),
+          qyy: Math.max(1e-8, finalQbb[1][1]),
+          qzz: Math.max(1e-8, finalQbb[2][2]),
+          qxy: finalQbb[0][1],
+          qyz: finalQbb[1][2],
+          qzx: finalQbb[2][0],
+        };
 
   const finalLength = Math.hypot(finalDelta[0], finalDelta[1], finalDelta[2]);
   const durationMin = Math.round(((paired[paired.length - 1].tAbs - paired[0].tAbs) / 60.0) * 10) / 10;
@@ -1466,6 +1536,7 @@ export async function solveNativeBaselineAsync(
     qzx: finalCov.qzx,
     solutionType: isFix ? 'FIX' : 'FLOAT',
     ratio: bestLambdaResult ? bestLambdaResult.ratio : (useIonoFree && finalRms < 0.04 ? 3.2 : 1.0),
+    fixedAmbiguityPct,
     rms: Math.round(finalRms * 10000) / 10000,
     durationMin,
     satellites: activeSatsOverall.size,
@@ -1474,13 +1545,15 @@ export async function solveNativeBaselineAsync(
     frequencyMode: freqModeLabel,
     commonEpochs: paired.length,
     cycleSlips: totalCycleSlips,
+    zwdEstimatedMm: finalZwdMm,
+    tideCorrectionApplied: applyTide,
     pivotSatellite: lastPivotId,
     constellationsUsed: Array.from(activeConstellations),
     diagnostics: useIonoFree
-      ? `LC (İyonosferden Bağımsız), ${orbitSource} yörünge, ${paired.length} ortak epok (RMS=${(finalRms * 1000).toFixed(1)}mm)`
+      ? `LC (İyonosferden Bağımsız), ΔZWD=${finalZwdMm.toFixed(1)}mm, ${orbitSource}, ${paired.length} epok (RMS=${(finalRms * 1000).toFixed(1)}mm, Belirsizlik=%${fixedAmbiguityPct.toFixed(0)})`
       : isFix
-      ? `${orbitSource} yörünge, ${freqModeLabel}, ${paired.length} ortak epok`
-      : `FLOAT (Ratio=${bestLambdaResult ? bestLambdaResult.ratio.toFixed(1) : '1.0'}, ${orbitSource}, ${paired.length} ortak epok)`,
+      ? `${orbitSource} yörünge, ${freqModeLabel}, ${paired.length} ortak epok (Belirsizlik=%${fixedAmbiguityPct.toFixed(0)})`
+      : `FLOAT (Ratio=${bestLambdaResult ? bestLambdaResult.ratio.toFixed(1) : '1.0'}, Belirsizlik=%${fixedAmbiguityPct.toFixed(0)}, ${orbitSource})`,
   };
 }
 
@@ -1506,6 +1579,9 @@ if (typeof self !== 'undefined' && typeof (self as any).postMessage === 'functio
             elevationMaskDeg: options?.elevationMaskDeg,
             ratioThreshold: options?.ratioThreshold,
             frequencies: options?.frequencies,
+            zwdThresholdKm: options?.zwdThresholdKm,
+            enableSolidEarthTide: options?.enableSolidEarthTide,
+            minSessionMinutes: options?.minSessionMinutes,
           });
           results.push(sol);
 

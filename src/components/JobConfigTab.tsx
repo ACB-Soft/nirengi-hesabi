@@ -296,6 +296,105 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
           </div>
         </div>
       </div>
+
+      {/* 4. Epok Dönüşümü, Oturum Kriterleri ve Jeodinamik Modeller */}
+      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2 text-slate-800 font-bold">
+            <Clock className="w-4 h-4 text-indigo-600" />
+            <h3 className="text-sm font-bold">Epok Hız Dönüşümü, Oturum Süresi ve Fiziksel Modeller</h3>
+          </div>
+          <span className="text-[11px] font-mono text-slate-500">
+            Çift Farklı Bağlı Ağ &amp; IERS Standartları
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 text-xs">
+          {/* Epoch Transform */}
+          <div className="space-y-3 p-3.5 bg-slate-50 rounded-lg border border-slate-200">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.enableEpochTransform ?? true}
+                onChange={(e) => handleChange('enableEpochTransform', e.target.checked)}
+                className="mt-0.5 w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
+              />
+              <div className="flex-1">
+                <span className="font-bold text-slate-900">Epok Hız Dönüşümü Aktif</span>
+                <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                  Etkinleştirildiğinde gözlem epoku hedef epoktan farklı ise sabit (CORS) istasyonlar için hız vektörü (Ve, Vn, Vu mm/yıl) girilir; gezici (Rover) noktaların hızları sabitlerden IDW ile otomatik hesaplanır.
+                </p>
+              </div>
+            </label>
+
+            <div>
+              <label className="block text-slate-700 font-semibold mb-1">Hedef Referans Epoku (Yıl)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={config.targetEpoch ?? 2005.0}
+                onChange={(e) => handleChange('targetEpoch', parseFloat(e.target.value) || 2005.0)}
+                disabled={config.enableEpochTransform === false}
+                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-900 bg-white disabled:bg-slate-100 disabled:text-slate-400"
+              />
+            </div>
+          </div>
+
+          {/* Minimum Session Gate */}
+          <div className="space-y-3 p-3.5 bg-slate-50 rounded-lg border border-slate-200">
+            <div>
+              <label className="block text-slate-800 font-bold mb-1">Minimum Oturum / Ortak Baz Süresi (dk)</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="15"
+                  max="1440"
+                  step="5"
+                  value={config.minSessionMinutes ?? 60}
+                  onChange={(e) => handleChange('minSessionMinutes', Math.max(15, parseInt(e.target.value, 10) || 60))}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-900 bg-white"
+                />
+                <span className="text-slate-600 font-semibold shrink-0">dakika</span>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-snug mt-1.5">
+                {config.minSessionMinutes ?? 60} dk altı oturum ve bazlar bloke edilir; {config.minSessionMinutes ?? 60}–{config.recommendedSessionMinutes ?? 120} dk arası kısa oturum uyarısı verir.
+              </p>
+            </div>
+          </div>
+
+          {/* Atmosphere & Earth Tide */}
+          <div className="space-y-3 p-3.5 bg-slate-50 rounded-lg border border-slate-200">
+            <div>
+              <label className="block text-slate-800 font-bold mb-1">Göreceli Troposfer (ΔZWD) Eşiği</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="1"
+                  max="500"
+                  step="1"
+                  value={config.zwdThresholdKm ?? 15}
+                  onChange={(e) => handleChange('zwdThresholdKm', Math.max(1, parseFloat(e.target.value) || 15))}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-900 bg-white"
+                />
+                <span className="text-slate-600 font-semibold shrink-0">km</span>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-snug mt-1">
+                {config.zwdThresholdKm ?? 15} km üzerindeki bazlarda EKF içinde ek göreceli Zenit Islak Gecikmesi (ΔZWD) parametresi kestirilir.
+              </p>
+            </div>
+
+            <label className="flex items-center gap-2 pt-1 border-t border-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.enableSolidEarthTide ?? true}
+                onChange={(e) => handleChange('enableSolidEarthTide', e.target.checked)}
+                className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500"
+              />
+              <span className="font-bold text-slate-800">IERS Degree-2 Katı Yer Gelgiti Uygula</span>
+            </label>
+          </div>
+        </div>
+      </div>
     </div>
   );
 };

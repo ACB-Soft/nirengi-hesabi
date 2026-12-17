@@ -38,6 +38,10 @@ import {
   saveMultipleCustomAntennas,
   findAntennaInCatalog,
 } from './utils/antennaCatalogManager';
+import {
+  getBlockedDurationStations,
+  getMissingVelocityStations,
+} from './utils/gnssQcGates';
 
 import { JobConfigTab } from './components/JobConfigTab';
 import { StationsAntennaTab } from './components/StationsAntennaTab';
@@ -167,6 +171,21 @@ export default function App() {
       );
       return;
     }
+    const minMin = config.minSessionMinutes ?? 60;
+    const blockedDuration = getBlockedDurationStations(stations, minMin);
+    if (blockedDuration.length > 0) {
+      showToast(
+        `Dengeleme engellendi: ${blockedDuration.map((s) => s.name).join(', ')} noktalarının gözlem süresi ${minMin} dakikanın altındadır.`
+      );
+      return;
+    }
+    const missingVel = getMissingVelocityStations(stations, config);
+    if (missingVel.length > 0) {
+      showToast(
+        `Dengeleme engellendi: ${missingVel.map((s) => s.name).join(', ')} sabit (CORS) istasyonları için hız vektörü (Ve/Vn/Vu) girilmemiştir.`
+      );
+      return;
+    }
     setIsLoading(true);
     setTimeout(() => {
       try {
@@ -267,9 +286,23 @@ export default function App() {
       );
       return;
     }
-    const hasOrbit = !!sp3Orbit || Object.keys(ephemerisMap).length > 0;
-    if (!hasOrbit) {
-      showToast('Gerçek uydu yörüngesi için önce IGS .SP3 veya RINEX Navigasyon (.nav/.n/.g) dosyası yükleyiniz.');
+    const minMin = config.minSessionMinutes ?? 60;
+    const blockedDuration = getBlockedDurationStations(stations, minMin);
+    if (blockedDuration.length > 0) {
+      showToast(
+        `Baz çözümü engellendi: ${blockedDuration.map((s) => s.name).join(', ')} noktalarında gözlem süresi ${minMin} dk altındadır.`
+      );
+      return;
+    }
+    const missingVel = getMissingVelocityStations(stations, config);
+    if (missingVel.length > 0) {
+      showToast(
+        `Baz çözümü engellendi: ${missingVel.map((s) => s.name).join(', ')} sabit (CORS) istasyonları için hız vektörü (Ve/Vn/Vu) girilmelidir.`
+      );
+      return;
+    }
+    if (!sp3Orbit) {
+      showToast('Gerçek çift fark baz çözümü için yalnızca IGS Hassas Yörünge (.SP3) dosyası kabul edilmektedir. Lütfen .SP3 yükleyiniz.');
       return;
     }
 
@@ -284,6 +317,9 @@ export default function App() {
           iono: ionoParams,
           elevationMaskDeg: config.elevationMask,
           frequencies: config.satelliteSystems === 'GPS Only' ? 'L1' : 'L1+L2',
+          zwdThresholdKm: config.zwdThresholdKm ?? 15,
+          enableSolidEarthTide: config.enableSolidEarthTide ?? true,
+          minSessionMinutes: minMin,
         },
         (prog) => setWorkerProgress(prog)
       );
@@ -786,7 +822,6 @@ export default function App() {
             loadedSp3File={loadedSp3File}
             ionoParams={ionoParams}
             onSp3Loaded={handleSp3Loaded}
-            onUploadNavFile={handleUploadNavFile}
           />
         )}
 
@@ -794,6 +829,7 @@ export default function App() {
           <BaselinesTab
             baselines={baselines}
             stations={stations}
+            config={config}
             ephemerisMap={ephemerisMap}
             sp3Orbit={sp3Orbit}
             loadedSp3File={loadedSp3File}
@@ -805,7 +841,7 @@ export default function App() {
             onDeleteBaseline={handleDeleteBaseline}
             onRunRtklibSimulation={handleRunRtklibSimulation}
             onGenerateBaselines={handleGenerateBaselinesFromPoints}
-            onUploadNavFile={handleUploadNavFile}
+            onSp3Loaded={handleSp3Loaded}
             onUploadAtxFile={handleGlobalAtxUpload}
             onNavigateTab={(tab) => setActiveTab(tab as TabKey)}
             isWorkerProcessing={isWorkerProcessing}

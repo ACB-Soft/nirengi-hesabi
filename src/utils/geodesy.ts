@@ -22,8 +22,14 @@ import {
   IgsOrbitInfo,
   IgsSp3File,
   ExcludedBaselineRecord,
+  ProcessingStandardsSummary,
 } from '../types/gnss';
 import { matchAntennaInNoaaCatalog, NOAA_ANTCAL_CATALOG, NoaaAntennaCalibration } from '../data/noaaAntcal';
+import {
+  getStationDurationMinutes,
+  getStationObservationEpochDecimal,
+  resolveEffectiveStationVelocity,
+} from './gnssQcGates';
 
 /**
  * Calculates detailed IGS Precise Orbit Product information for a given observation date
@@ -767,6 +773,131 @@ export function reduceApcEcefToGroundMarker(
     hArp,
     hApcL3: Number((hArp + pcoL3_U_m).toFixed(4)),
   };
+}
+
+/**
+ * Computes IERS Conventions (2010) Degree-2 Solid Earth Tide displacement in ECEF (meters)
+ * from Sun & Moon gravitational attraction using Love/Shida numbers (h2 = 0.6078, l2 = 0.0847).
+ */
+export function computeSolidEarthTideEcef(
+  posEcef: [number, number, number],
+  absGpsSec: number
+): [number, number, number] {
+  const rx = posEcef[0];
+  const ry = posEcef[1];
+  const rz = posEcef[2];
+  const rMag = Math.hypot(rx, ry, rz);
+  if (rMag < 1e6) return [0, 0, 0];
+
+  const rHat: [number, number, number] = [rx / rMag, ry / rMag, rz / rMag];
+
+  // GPS epoch (1980-01-06 00:00:00 UTC) -> J2000.0 (2000-01-01 12:00:00 TT)
+  // Days from J2000.0: JD_GPS_EPOCH = 2444244.5, JD_J2000 = 2451545.0 -> diff = 7300.5 days
+  const tDaysJ2000 = (absGpsSec + 18.0 + 51.184) / 86400.0 - 7300.5;
+  const T = tDaysJ2000 / 36525.0;
+
+  // Greenwich Mean Sidereal Time (rad)
+  const gmstDeg =
+    280.46061837 +
+    360.98564736629 * tDaysJ2000 +
+    0.000387933 * T * T -
+    (T * T * T) / 38710000.0;
+  const gmst = degToRad(((gmstDeg % 360) + 360) % 360);
+  const cosG = Math.cos(gmst);
+  const sinG = Math.sin(gmst);
+
+  const eclObliq = degToRad(23.439291 - 0.0130042 * T);
+  const cosEps = Math.cos(eclObliq);
+  const sinEps = Math.sin(eclObliq);
+
+  // Sun ECI -> ECEF position (meters)
+  const Msun = degToRad(((357.52911 + 35999.05029 * T) % 360 + 360) % 360);
+  const Lsun = degToRad(
+    ((280.46646 + 36000.76983 * T + 1.914602 * Math.sin(Msun) + 0.019993 * Math.sin(2 * Msun)) % 360 + 360) % 360
+  );
+  const rSunAU = 1.00014 - 0.01671 * Math.cos(Msun) - 0.00014 * Math.cos(2 * Msun);
+  const rSunM = rSunAU * 1.495978707e11;
+  const sunEciX = rSunM * Math.cos(Lsun);
+  const sunEciY = rSunM * Math.sin(Lsun) * cosEps;
+  const sunEciZ = rSunM * Math.sin(Lsun) * sinEps;
+  const sunEcef: [number, number, number] = [
+    cosG * sunEciX + sinG * sunEciY,
+    -sinG * sunEciX + cosG * sunEciY,
+    sunEciZ,
+  ];
+
+  // Moon ECI -> ECEF position (meters, low-order Meeus/IERS analytical expansion)
+  const Lm = degToRad(((218.3165 + 481267.8813 * T) % 360 + 360) % 360);
+  const Mm = degToRad(((134.9634 + 477198.8675 * T) % 360 + 360) % 360);
+  const Dm = degToRad(((297.8502 + 445267.1115 * T) % 360 + 360) % 360);
+  const Fm = degToRad(((93.2721 + 483202.0175 * T) % 360 + 360) % 360);
+  const lonM = Lm + degToRad(6.289 * Math.sin(Mm) + 1.274 * Math.sin(2 * Dm - Mm) + 0.658 * Math.sin(2 * Dm));
+  const latM = degToRad(5.128 * Math.sin(Fm));
+  const rMoonM = (385001.0 - 20905.0 * Math.cos(Mm) - 3699.0 * Math.cos(2 * Dm - Mm) - 2956.0 * Math.cos(2 * Dm)) * 1000.0;
+
+  const moonEclX = rMoonM * Math.cos(latM) * Math.cos(lonM);
+  const moonEclY = rMoonM * Math.cos(latM) * Math.sin(lonM);
+  const moonEclZ = rMoonM * Math.sin(latM);
+  const moonEciX = moonEclX;
+  const moonEciY = moonEclY * cosEps - moonEclZ * sinEps;
+  const moonEciZ = moonEclY * sinEps + moonEclZ * cosEps;
+  const moonEcef: [number, number, number] = [
+    cosG * moonEciX + sinG * moonEciY,
+    -sinG * moonEciX + cosG * moonEciY,
+    moonEciZ,
+  ];
+
+  const RE = 6378137.0;
+  const h2 = 0.6078;
+  const l2 = 0.0847;
+
+  const addBodyTide = (gmRatio: number, bodyEcef: [number, number, number]): [number, number, number] => {
+    const rb = Math.hypot(bodyEcef[0], bodyEcef[1], bodyEcef[2]);
+    if (rb < 1e6) return [0, 0, 0];
+    const bHat: [number, number, number] = [bodyEcef[0] / rb, bodyEcef[1] / rb, bodyEcef[2] / rb];
+    const dot = rHat[0] * bHat[0] + rHat[1] * bHat[1] + rHat[2] * bHat[2];
+    const scale = gmRatio * Math.pow(RE, 4) / Math.pow(rb, 3);
+    const radTerm = h2 * (1.5 * dot * dot - 0.5);
+    const tanCoeff = 3.0 * l2 * dot;
+    return [
+      scale * (radTerm * rHat[0] + tanCoeff * (bHat[0] - dot * rHat[0])),
+      scale * (radTerm * rHat[1] + tanCoeff * (bHat[1] - dot * rHat[1])),
+      scale * (radTerm * rHat[2] + tanCoeff * (bHat[2] - dot * rHat[2])),
+    ];
+  };
+
+  const dSun = addBodyTide(332946.0482, sunEcef);
+  const dMoon = addBodyTide(0.0123000371, moonEcef);
+
+  return [dSun[0] + dMoon[0], dSun[1] + dMoon[1], dSun[2] + dMoon[2]];
+}
+
+/**
+ * Computes ECEF coordinate shift (m) from a station's effective velocity (mm/yr) over dtYears
+ */
+export function computeEpochVelocityShiftEcef(
+  station: Station,
+  dtYears: number,
+  latDeg: number,
+  lonDeg: number,
+  allStations?: Record<string, Station> | Station[],
+  config?: JobConfig
+): { dx: number; dy: number; dz: number } {
+  if (Math.abs(dtYears) < 1e-6) {
+    return { dx: 0, dy: 0, dz: 0 };
+  }
+  const vel = allStations
+    ? resolveEffectiveStationVelocity(station, allStations, config)
+    : station.velocity?.enteredByUser
+    ? station.velocity
+    : null;
+  if (!vel) {
+    return { dx: 0, dy: 0, dz: 0 };
+  }
+  const dE = (vel.veMmYr * 1e-3) * dtYears;
+  const dN = (vel.vnMmYr * 1e-3) * dtYears;
+  const dU = (vel.vuMmYr * 1e-3) * dtYears;
+  return enuToEcef(dE, dN, dU, latDeg, lonDeg);
 }
 
 /**
@@ -2052,12 +2183,26 @@ export function perform3DNetworkAdjustment(
 
       for (let k = 0; k < activeBaselines.length; k++) {
         const b = activeBaselines[k];
-        const qxx = b.qxx && !isNaN(b.qxx) ? b.qxx : 1e-5;
-        const qyy = b.qyy && !isNaN(b.qyy) ? b.qyy : 1e-5;
-        const qzz = b.qzz && !isNaN(b.qzz) ? b.qzz : 1e-5;
-        const qxy = b.qxy && !isNaN(b.qxy) ? b.qxy : 0;
-        const qyz = b.qyz && !isNaN(b.qyz) ? b.qyz : 0;
-        const qzx = b.qzx && !isNaN(b.qzx) ? b.qzx : 0;
+        let qxx = b.qxx && !isNaN(b.qxx) ? b.qxx : 1e-5;
+        let qyy = b.qyy && !isNaN(b.qyy) ? b.qyy : 1e-5;
+        let qzz = b.qzz && !isNaN(b.qzz) ? b.qzz : 1e-5;
+        let qxy = b.qxy && !isNaN(b.qxy) ? b.qxy : 0;
+        let qyz = b.qyz && !isNaN(b.qyz) ? b.qyz : 0;
+        let qzx = b.qzx && !isNaN(b.qzx) ? b.qzx : 0;
+
+        // Downweight baselines whose fixed ambiguity percentage is < 50%
+        if (b.fixedAmbiguityPct !== undefined && b.fixedAmbiguityPct < 50) {
+          const covScale = Math.min(16.0, Math.max(4.0, Math.pow(50.0 / Math.max(10.0, b.fixedAmbiguityPct), 2)));
+          qxx *= covScale;
+          qyy *= covScale;
+          qzz *= covScale;
+          qxy *= covScale;
+          qyz *= covScale;
+          qzx *= covScale;
+          b.lowAmbiguityDownweighted = true;
+        } else {
+          b.lowAmbiguityDownweighted = false;
+        }
 
         P_blocks.push(
           invert3x3([
@@ -2397,13 +2542,49 @@ export function perform3DNetworkAdjustment(
     const conditionNumberN = minDiag > 0 && isFinite(minDiag) ? maxDiag / minDiag : 1.0;
     const averageRedundancy = activeBaselines.length > 0 ? totalRedundancySum / (activeBaselines.length * 3) : 0;
 
+    // Determine observation epoch and check user-entered velocity epoch transformation
+    const obsEpochs = stationKeys.map((id) => getStationObservationEpochDecimal(inputStations[id]));
+    const meanObsEpoch = obsEpochs.length > 0 ? obsEpochs.reduce((a, b) => a + b, 0) / obsEpochs.length : 2025.0;
+    const targetEpoch = config.targetEpoch ?? 2005.0;
+    const epochTransformEnabled = config.enableEpochTransform !== false && Math.abs(targetEpoch - meanObsEpoch) > 0.005;
+    let anyEpochTransformed = false;
+
     // Parameter Covariance Matrix Sigma_xx = sigma0^2 * N+ for ALL stations
     const adjustedStations: Record<string, Station> = {};
 
     for (const id of stationKeys) {
       const origSt = inputStations[id];
-      const adjCoord = currentCoords[id];
-      const geo = ecefToGeodetic(adjCoord.x, adjCoord.y, adjCoord.z);
+      const obsCoord = currentCoords[id];
+      const obsGeo = ecefToGeodetic(obsCoord.x, obsCoord.y, obsCoord.z);
+
+      let finalX = obsCoord.x;
+      let finalY = obsCoord.y;
+      let finalZ = obsCoord.z;
+      let epochShiftAppliedMm = 0;
+
+      const resolvedVel = epochTransformEnabled
+        ? resolveEffectiveStationVelocity(origSt, inputStations, config)
+        : null;
+
+      if (epochTransformEnabled && resolvedVel) {
+        const stObsEpoch = getStationObservationEpochDecimal(origSt);
+        const dtYears = targetEpoch - stObsEpoch;
+        const shift = computeEpochVelocityShiftEcef(
+          origSt,
+          dtYears,
+          obsGeo.lat,
+          obsGeo.lon,
+          inputStations,
+          config
+        );
+        finalX += shift.dx;
+        finalY += shift.dy;
+        finalZ += shift.dz;
+        epochShiftAppliedMm = Math.round(Math.hypot(shift.dx, shift.dy, shift.dz) * 10000) / 10;
+        if (Math.abs(dtYears) > 0.005) anyEpochTransformed = true;
+      }
+
+      const geo = ecefToGeodetic(finalX, finalY, finalZ);
       const tm = geodeticToTM(geo.lat, geo.lon, config.dom);
 
       const uIdx = unknownIndexMap[id];
@@ -2474,6 +2655,22 @@ export function perform3DNetworkAdjustment(
       const ellipseAzimuthGon = degToGon(radToDeg(thetaRad));
       const sigmaH_mm = Math.sqrt(varU) * 1.96 * 1000.0;
 
+      // AUSPOS-style 95% Positional Uncertainty (empirical duration & ambiguity scaling)
+      const stDurationMin = getStationDurationMinutes(origSt);
+      const connBaselines = activeBaselines.filter((b) => b.fromId === id || b.toId === id);
+      const ambPcts = connBaselines
+        .map((b) => b.fixedAmbiguityPct)
+        .filter((v): v is number => v !== undefined && isFinite(v));
+      const avgAmbPct = ambPcts.length > 0 ? ambPcts.reduce((a, b) => a + b, 0) / ambPcts.length : 100;
+      const durScale = stDurationMin >= 360 ? 1.0 : stDurationMin >= 120 ? 1.15 : 1.35;
+      const ambScale = avgAmbPct < 50 ? 1.35 : avgAmbPct < 70 ? 1.15 : 1.0;
+      const kEmp = durScale * ambScale;
+
+      const puEast95Mm = Math.round(sigmaEast_mm * 1.96 * kEmp * 10) / 10;
+      const puNorth95Mm = Math.round(sigmaNorth_mm * 1.96 * kEmp * 10) / 10;
+      const puHorizontal95Mm = Math.round((semiMajorM * 1000.0) * kEmp * 10) / 10;
+      const puVertical95Mm = Math.round(sigmaUp_mm * 1.96 * kEmp * 10) / 10;
+
       const apcCalc = calculateAntennaPhaseCenterHeight(
         origSt.antenna?.heightType || 'vertical',
         origSt.antenna?.measuredHeight || 0,
@@ -2489,9 +2686,9 @@ export function perform3DNetworkAdjustment(
 
       adjustedStations[id] = {
         ...origSt,
-        adjustedX: adjCoord.x,
-        adjustedY: adjCoord.y,
-        adjustedZ: adjCoord.z,
+        adjustedX: finalX,
+        adjustedY: finalY,
+        adjustedZ: finalZ,
         adjustedLat: geo.lat,
         adjustedLon: geo.lon,
         adjustedH: groundH,
@@ -2511,6 +2708,23 @@ export function perform3DNetworkAdjustment(
         semiAxisC: semiAxisC_mm,
         ellipseAzimuth: ellipseAzimuthGon,
         sigmaH: sigmaH_mm,
+        puHorizontal95Mm,
+        puVertical95Mm,
+        puEast95Mm,
+        puNorth95Mm,
+        epochShiftAppliedMm,
+        velocity: origSt.velocity?.enteredByUser
+          ? origSt.velocity
+          : resolvedVel
+          ? {
+              veMmYr: resolvedVel.veMmYr,
+              vnMmYr: resolvedVel.vnMmYr,
+              vuMmYr: resolvedVel.vuMmYr,
+              enteredByUser: false,
+              source: resolvedVel.source,
+              referenceStations: resolvedVel.referenceStations,
+            }
+          : origSt.velocity,
       };
     }
 
@@ -2535,6 +2749,21 @@ export function perform3DNetworkAdjustment(
         exclusionReason: b.exclusionReason || (b.isOutlier ? `Baarda w-testi kaba hata tespiti` : undefined),
       };
     });
+
+    const downweightedCount = activeBaselines.filter((b) => b.lowAmbiguityDownweighted).length;
+    const zwdKm = config.zwdThresholdKm ?? 15;
+    const hasCustomAtx = Object.values(inputStations).some((s) => s.antenna?.calibrationSource === 'CUSTOM_ATX');
+    const processingStandards: ProcessingStandardsSummary = {
+      orbitSource: 'SP3',
+      tropoModel: `Saastamoinen (≤${zwdKm} km) / WET-GMF ΔZWD (>${zwdKm} km)`,
+      zwdThresholdKm: zwdKm,
+      solidEarthTide: config.enableSolidEarthTide !== false,
+      antexSource: hasCustomAtx ? 'IGS / NOAA ANTCAL + Özel ANTEX (.atx)' : 'IGS / NOAA ANTCAL Mutlak Kalibrasyon',
+      elevationMaskDeg: config.elevationMask ?? 10,
+      minSessionMin: config.minSessionMinutes ?? 60,
+      freqStrategy: config.satelliteSystems === 'GPS Only' ? 'L1' : 'L1+L2 / İyonosfer-Bağımsız LC (>15 km)',
+      downweightedBaselineCount: downweightedCount,
+    };
 
     return {
       mode,
@@ -2570,6 +2799,10 @@ export function perform3DNetworkAdjustment(
       outlierIterations,
       maxDisplacementMm,
       adjustedAt: new Date().toISOString(),
+      observationEpoch: Math.round(meanObsEpoch * 10000) / 10000,
+      targetEpoch,
+      epochTransformApplied: anyEpochTransformed,
+      processingStandards,
     };
   } catch (err) {
     console.error('Error in perform3DNetworkAdjustment:', err);
@@ -2605,6 +2838,9 @@ export function exportAdjustmentToExcel(
     ['Kareler Toplamı [vPv]', adjResult.vPv.toFixed(6)],
     ['Ki-Kare Testi (95% Güven)', adjResult.chiSquareTest.passed ? 'GEÇTİ (Uyumlu)' : 'UYARI (Kritik Aralık Dışı)'],
     ['Baarda w-testi Kaba Hatalar', adjResult.outliers.length > 0 ? adjResult.outliers.join(', ') : 'Kaba Hata Tespit Edilmedi'],
+    ['Gözlem Epoku / Hedef Epok', `${adjResult.observationEpoch ?? '-'} -> ${adjResult.targetEpoch ?? '-'} (${adjResult.epochTransformApplied ? 'Kullanıcı Hızıyla Dönüştürüldü' : 'Sabit'})`],
+    ['Yörünge ve Fiziksel Modeller', `${adjResult.processingStandards?.orbitSource ?? 'SP3'} | ${adjResult.processingStandards?.tropoModel ?? 'Saastamoinen'} | Katı Yer Gelgiti: ${adjResult.processingStandards?.solidEarthTide ? 'Aktif' : 'Kapalı'}`],
+    ['Düşük Belirsizlik (<%50) Ağırlık Düşümü', `${adjResult.processingStandards?.downweightedBaselineCount ?? 0} Baz`],
     ['Dengeleme Tarihi', new Date().toLocaleString('tr-TR')],
   ];
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryData);
@@ -2632,6 +2868,8 @@ export function exportAdjustmentToExcel(
     'Hata Elipsi b (mm)',
     'Elips Azimut (Grad)',
     'sigma_H (mm)',
+    'PU Yatay %95 (mm)',
+    'PU Düşey %95 (mm)',
   ];
 
   const coordRows = Object.values(adjResult.stations).map((st) => {
@@ -2670,6 +2908,8 @@ export function exportAdjustmentToExcel(
       (st.semiMinor ?? 0).toFixed(1),
       (st.ellipseAzimuth ?? 0).toFixed(2),
       (st.sigmaH ?? 0).toFixed(1),
+      (st.puHorizontal95Mm ?? st.semiMajor ?? 0).toFixed(1),
+      (st.puVertical95Mm ?? st.sigmaH ?? 0).toFixed(1),
     ];
   });
 
@@ -2683,6 +2923,10 @@ export function exportAdjustmentToExcel(
     'Bitiş',
     'Uzunluk (m)',
     'Çözüm',
+    'Belirsizlik (% Fixed)',
+    'Rölatif ZWD (mm)',
+    'Katı Yer Gelgiti',
+    'Ağırlık Durumu',
     'dX Ölçü (m)',
     'dY Ölçü (m)',
     'dZ Ölçü (m)',
@@ -2700,6 +2944,10 @@ export function exportAdjustmentToExcel(
     b.toId,
     b.length.toFixed(3),
     b.solutionType,
+    b.fixedAmbiguityPct !== undefined ? b.fixedAmbiguityPct.toFixed(1) : '-',
+    b.zwdEstimatedMm !== undefined ? b.zwdEstimatedMm.toFixed(1) : '0.0',
+    b.tideCorrectionApplied ? 'IERS Uygulandı' : '-',
+    b.lowAmbiguityDownweighted ? 'Düşürüldü (<%50)' : 'Nominal',
     b.dX.toFixed(4),
     b.dY.toFixed(4),
     b.dZ.toFixed(4),
@@ -2780,6 +3028,12 @@ export const DEFAULT_CONFIG: JobConfig = {
   wCrit: 3.29,
   autoExcludeOutliers: true,
   maxOutlierIterations: 5,
+  targetEpoch: 2005.0,
+  enableEpochTransform: true,
+  minSessionMinutes: 60,
+  recommendedSessionMinutes: 120,
+  zwdThresholdKm: 15,
+  enableSolidEarthTide: true,
 };
 
 // Empty initial network elements (No demo data)

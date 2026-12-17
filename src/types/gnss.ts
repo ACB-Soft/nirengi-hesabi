@@ -35,6 +35,21 @@ export interface JobConfig {
   wCrit: number; // 3.29
   autoExcludeOutliers?: boolean; // Default true: automatically exclude gross errors
   maxOutlierIterations?: number; // Default 5
+  targetEpoch?: number; // Target reference epoch (e.g. 2005.00)
+  enableEpochTransform?: boolean; // Default true: requires user-entered velocities when obs != target epoch
+  minSessionMinutes?: number; // Default 60 min (hard gate)
+  recommendedSessionMinutes?: number; // Default 120 min (warning threshold)
+  zwdThresholdKm?: number; // Default 15 km (relative ZWD estimation threshold)
+  enableSolidEarthTide?: boolean; // Default true (IERS degree-2 solid earth tide)
+}
+
+export interface StationVelocity {
+  veMmYr: number; // East velocity (mm/yr)
+  vnMmYr: number; // North velocity (mm/yr)
+  vuMmYr: number; // Up velocity (mm/yr)
+  enteredByUser: boolean;
+  source?: 'USER' | 'IDW_INTERPOLATED' | 'FIXED_TRANSFER';
+  referenceStations?: string[];
 }
 
 export interface AntennaData {
@@ -80,13 +95,15 @@ export interface Station {
   projX: number; // Yukarı Değer (Northing)
   // Antenna & setup
   antenna: AntennaData;
+  velocity?: StationVelocity; // User-entered velocity vector for epoch transformation
+  observationEpochDecimal?: number; // Decimal year of observation (e.g. 2025.45)
   observationDateStr?: string; // e.g. "2025-06-15 10:30:00 GPS"
   opfsFileName?: string; // Raw RINEX file name key in OPFS storage
   hasRealObsData?: boolean; // True when actual numeric observation epochs exist
   sppApplied?: boolean; // True when SPP pseudorange refinement has updated initial coords
   sppRms?: number; // SPP pseudorange post-fit RMS (m)
   sppEpochsUsed?: number;
-  // Detailed RINEX Occupation & Satellite tracking data for Topcon Tools Occupation View
+  // Detailed RINEX Occupation & Satellite tracking data for Occupation View
   occupation?: RinexOccupation;
   // Adjusted values (after 3D adjustment)
   adjustedX?: number;
@@ -111,6 +128,11 @@ export interface Station {
   sigmaEast?: number; // mm (1-sigma East)
   sigmaNorth?: number; // mm (1-sigma North)
   sigmaUp?: number; // mm (1-sigma Up)
+  puHorizontal95Mm?: number; // 95% Positional Uncertainty Horizontal (mm)
+  puVertical95Mm?: number; // 95% Positional Uncertainty Vertical (mm)
+  puEast95Mm?: number; // 95% Positional Uncertainty East (mm)
+  puNorth95Mm?: number; // 95% Positional Uncertainty North (mm)
+  epochShiftAppliedMm?: number; // Spatial shift from obs epoch to target epoch (mm)
 }
 
 export interface BaselineVector {
@@ -129,9 +151,10 @@ export interface BaselineVector {
   qxy: number;
   qyz: number;
   qzx: number;
-  // RTKLIB Solution Quality
+  // Solution Quality
   solutionType: SolutionStatus; // Q=1 FIX, Q=2 FLOAT
   ratio: number; // Ambiguity validation ratio factor
+  fixedAmbiguityPct?: number; // % of integer DD ambiguities successfully resolved (0-100)
   rms: number; // RMS residual in meters
   durationMin: number;
   satellites: number;
@@ -141,6 +164,9 @@ export interface BaselineVector {
   frequencyMode?: string;
   commonEpochs?: number;
   cycleSlips?: number;
+  zwdEstimatedMm?: number; // Estimated relative ZWD (mm) when length > 15 km
+  tideCorrectionApplied?: boolean; // IERS Solid Earth Tide applied
+  lowAmbiguityDownweighted?: boolean; // True when fixedAmbiguityPct < 50% downweighted in adjustment
   pivotSatellite?: string;
   constellationsUsed?: GnssConstellation[];
   diagnostics?: string;
@@ -195,6 +221,19 @@ export interface ExcludedBaselineRecord {
   loopError?: number;
 }
 
+export interface ProcessingStandardsSummary {
+  orbitSource: 'SP3';
+  orbitProductName?: string;
+  tropoModel: string;
+  zwdThresholdKm: number;
+  solidEarthTide: boolean;
+  antexSource: string;
+  elevationMaskDeg: number;
+  minSessionMin: number;
+  freqStrategy: string;
+  downweightedBaselineCount: number;
+}
+
 export interface AdjustmentResult {
   mode: AdjustmentMode;
   fixedStationIds: string[];
@@ -221,6 +260,10 @@ export interface AdjustmentResult {
   outlierIterations?: number;
   maxDisplacementMm: number;
   adjustedAt: string;
+  observationEpoch?: number;
+  targetEpoch?: number;
+  epochTransformApplied?: boolean;
+  processingStandards?: ProcessingStandardsSummary;
 }
 
 export type GnssConstellation = 'GPS' | 'GLONASS' | 'Galileo' | 'BeiDou' | 'QZSS' | 'SBAS';
@@ -271,6 +314,10 @@ export interface RinexOccupation {
   durationSeconds: number; // session duration
   intervalSeconds: number; // e.g. 1.0 or 30.0s
   totalEpochs: number;
+  rawFileEpochs?: number; // Total valid epochs in raw RINEX before decimation
+  completenessPct?: number; // Data continuity % (0-100)
+  totalCycleSlips?: number; // Total cycle slips across session
+  hasDualFreq?: boolean; // True if dual-frequency L1+L2 carrier data present
   constellations: GnssConstellation[];
   satellites: SatelliteTrack[];
   epochRecords: EpochRecord[];

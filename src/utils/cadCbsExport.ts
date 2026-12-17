@@ -484,6 +484,8 @@ export function exportNetworkToCsv(
     'Hata Elipsi b (mm)',
     'Azimut (Gon)',
     'sigma_H (mm)',
+    'PU Yatay %95 (mm)',
+    'PU Düşey %95 (mm)',
   ];
 
   const rows = stationList.map((st) => {
@@ -523,6 +525,8 @@ export function exportNetworkToCsv(
       isFixed ? '0.0' : (st.semiMinor ?? 0).toFixed(1),
       isFixed ? '0.0' : (st.ellipseAzimuth ?? 0).toFixed(2),
       (st.sigmaH ?? 0).toFixed(1),
+      (st.puHorizontal95Mm ?? 0).toFixed(1),
+      (st.puVertical95Mm ?? 0).toFixed(1),
     ].join(';');
   });
 

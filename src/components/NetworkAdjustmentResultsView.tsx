@@ -211,7 +211,45 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
             </span>
           </div>
 
-          {/* Table View 1: Standard Coordinates with Separate H_zemin, H_ARP, H_APC Columns */}
+          {/* Processing Standards Summary Strip */}
+          {adjustmentResult.processingStandards && (
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              <div>
+                <span className="text-slate-500 block text-[10px] font-semibold">Yörünge Kaynağı</span>
+                <strong className="text-slate-900 font-mono">IGS .{adjustmentResult.processingStandards.orbitSource}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block text-[10px] font-semibold">Troposfer Modeli</span>
+                <strong className="text-slate-900">{adjustmentResult.processingStandards.tropoModel}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block text-[10px] font-semibold">Katı Yer Gelgiti</span>
+                <strong className="text-slate-900">
+                  {adjustmentResult.processingStandards.solidEarthTide ? 'IERS Degree-2' : 'Kapalı'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block text-[10px] font-semibold">Anten Kalibrasyonu</span>
+                <strong className="text-slate-900">{adjustmentResult.processingStandards.antexSource}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block text-[10px] font-semibold">Epok Dönüşümü</span>
+                <strong className="text-slate-900 font-mono tabular-nums">
+                  {adjustmentResult.epochTransformApplied
+                    ? `${(adjustmentResult.observationEpoch ?? 2025).toFixed(2)} → ${(adjustmentResult.targetEpoch ?? 2005).toFixed(1)}`
+                    : 'Gözlem Epoku'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block text-[10px] font-semibold">Ağırlık Düşümü (&lt;%50)</span>
+                <strong className="text-slate-900 font-mono tabular-nums">
+                  {adjustmentResult.processingStandards.downweightedBaselineCount} Baz
+                </strong>
+              </div>
+            </div>
+          )}
+
+          {/* Table View 1: Standard Coordinates with Separate H_zemin, H_ARP, H_APC & 95% PU Columns */}
           {coordViewMode === 'standard' ? (
             <div className="space-y-2">
               <div className="overflow-x-auto rounded-xl border border-slate-200">
@@ -237,6 +275,12 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                       <th className="py-2.5 px-3 text-right">σ_E (mm)</th>
                       <th className="py-2.5 px-3 text-right">σ_N (mm)</th>
                       <th className="py-2.5 px-3 text-right">σ_U (mm)</th>
+                      <th className="py-2.5 px-3 text-right bg-sky-50/60 text-sky-950 font-bold" title="Oturum süresi ve belirsizlik çözüm oranına göre ölçeklenmiş %95 Yatay Konumsal Belirsizlik">
+                        PU Yatay %95 (mm)
+                      </th>
+                      <th className="py-2.5 px-3 text-right bg-sky-50/60 text-sky-950 font-bold" title="Oturum süresi ve belirsizlik çözüm oranına göre ölçeklenmiş %95 Düşey Konumsal Belirsizlik">
+                        PU Düşey %95 (mm)
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
@@ -301,6 +345,12 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                           <td className="py-2.5 px-3 text-right text-slate-600">
                             {(st.sigmaUp ?? st.sigmaZ ?? 0).toFixed(1)}
                           </td>
+                          <td className="py-2.5 px-3 text-right font-bold text-sky-900 bg-sky-50/30">
+                            {(st.puHorizontal95Mm ?? 0).toFixed(1)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-bold text-sky-900 bg-sky-50/30">
+                            {(st.puVertical95Mm ?? 0).toFixed(1)}
+                          </td>
                         </tr>
                       );
                     })}
@@ -308,7 +358,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                 </table>
               </div>
               <p className="text-[11px] text-slate-500">
-                * TM Koordinatları DOM {config.dom}° dilim esas alınarak hesaplanmıştır. <strong>H_zemin</strong> dengelenmiş noktanın zemin elipsoidal kotudur; <strong>H_ARP = H_zemin + h_ARP</strong> ve <strong>H_APC = H_zemin + h_APC(LC)</strong> anten referans/faz merkezi seviyeleridir. σ_E, σ_N ve σ_U yerel topomerkezi eksen duyarlıklarıdır (1-sigma).
+                * TM Koordinatları DOM {config.dom}° dilim esas alınarak hesaplanmıştır. <strong>H_zemin</strong> dengelenmiş noktanın zemin elipsoidal kotudur; <strong>H_ARP = H_zemin + h_ARP</strong> ve <strong>H_APC = H_zemin + h_APC(LC)</strong> anten referans/faz merkezi seviyeleridir. σ_E, σ_N, σ_U (1-sigma) ve <strong>PU Yatay/Düşey %95</strong> oturum süresi ile belirsizlik çözüm başarımını yansıtan %95 güven düzeyindeki konumsal belirsizlik değerleridir.
               </p>
             </div>
           ) : (
@@ -466,10 +516,11 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
           <div className="overflow-x-auto rounded-xl border border-slate-200">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
-                <tr className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200">
+                <tr className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200 whitespace-nowrap">
                   <th className="py-2.5 px-3">Baz ID</th>
                   <th className="py-2.5 px-3">Güzergah</th>
                   <th className="py-2.5 px-3 text-right">Uzunluk (m)</th>
+                  <th className="py-2.5 px-3 text-center">% Fixed / Ağırlık</th>
                   <th className="py-2.5 px-3 text-right">vX (mm)</th>
                   <th className="py-2.5 px-3 text-right">vY (mm)</th>
                   <th className="py-2.5 px-3 text-right">vZ (mm)</th>
@@ -481,7 +532,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                   <th className="py-2.5 px-3 text-center">Değerlendirme</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
+              <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                 {adjustmentResult.baselines.map((b) => {
                   const isOutlier = b.isOutlier;
                   const wVal = b.wTest ?? 0;
@@ -491,10 +542,22 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                   return (
                     <tr key={b.id} className={`hover:bg-slate-50 transition-colors ${isOutlier ? 'bg-rose-50/70' : ''}`}>
                       <td className="py-2.5 px-3 font-bold font-sans text-slate-900">{b.id}</td>
-                      <td className="py-2.5 px-3 font-sans text-slate-800">
+                      <td className="py-2.5 px-3 font-sans text-slate-800 whitespace-nowrap">
                         {b.fromId} &rarr; {b.toId}
                       </td>
                       <td className="py-2.5 px-3 text-right text-slate-700">{b.length.toFixed(2)}</td>
+                      <td className="py-2.5 px-3 text-center font-sans whitespace-nowrap">
+                        <div className="flex flex-col items-center gap-0.5">
+                          <span className={`font-mono text-[11px] font-bold ${b.lowAmbiguityDownweighted ? 'text-amber-800' : 'text-emerald-800'}`}>
+                            {b.fixedAmbiguityPct !== undefined ? `%${b.fixedAmbiguityPct.toFixed(0)}` : '—'}
+                          </span>
+                          {b.lowAmbiguityDownweighted && (
+                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-semibold">
+                              ▲ Ağırlık Düşük
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="py-2.5 px-3 text-right text-slate-600">{(b.vX ?? 0).toFixed(1)}</td>
                       <td className="py-2.5 px-3 text-right text-slate-600">{(b.vY ?? 0).toFixed(1)}</td>
                       <td className="py-2.5 px-3 text-right text-slate-600">{(b.vZ ?? 0).toFixed(1)}</td>

@@ -20,6 +20,8 @@ import {
 import { BroadcastEphemeris, IonoParameters, Sp3OrbitData } from './rinexNavParser';
 import { getCachedFilesRecord } from './opfsStorage';
 
+import { computeCommonOverlapMinutes } from './gnssQcGates';
+
 export interface RtklibProcessingOptions {
   frequencies?: 'L1' | 'L1+L2' | 'Multi-GNSS';
   elevationMaskDeg?: number; // default 10°
@@ -31,6 +33,9 @@ export interface RtklibProcessingOptions {
   ephemerisMap?: Record<string, BroadcastEphemeris[]>;
   sp3Orbit?: Sp3OrbitData | null;
   iono?: IonoParameters;
+  zwdThresholdKm?: number;
+  enableSolidEarthTide?: boolean;
+  minSessionMinutes?: number;
 }
 
 export interface DoubleDifferenceSolution {
@@ -61,6 +66,7 @@ export interface DoubleDifferenceSolution {
   };
   status: SolutionStatus;
   ratio: number;
+  fixedAmbiguityPct?: number;
   pivotSatellite: string;
   commonSatellites: string[];
   rmsMeters: number;
@@ -70,6 +76,8 @@ export interface DoubleDifferenceSolution {
   frequencyMode?: string;
   commonEpochs?: number;
   cycleSlips?: number;
+  zwdEstimatedMm?: number;
+  tideCorrectionApplied?: boolean;
   diagnostics?: string;
 }
 
@@ -129,6 +137,9 @@ export async function solveDoubleDifferenceBaselineAsync(
       elevationMaskDeg: options.elevationMaskDeg ?? 10,
       ratioThreshold: options.ratioThreshold ?? 3.0,
       frequencies: options.frequencies ?? 'L1+L2',
+      zwdThresholdKm: options.zwdThresholdKm ?? 15,
+      enableSolidEarthTide: options.enableSolidEarthTide ?? true,
+      minSessionMinutes: options.minSessionMinutes ?? 60,
     }
   );
 
@@ -177,6 +188,7 @@ export async function solveDoubleDifferenceBaselineAsync(
     },
     status: nativeSol.solutionType,
     ratio: nativeSol.ratio,
+    fixedAmbiguityPct: nativeSol.fixedAmbiguityPct,
     pivotSatellite: nativeSol.pivotSatellite || '-',
     commonSatellites: commonSats,
     rmsMeters: nativeSol.rms,
@@ -186,6 +198,8 @@ export async function solveDoubleDifferenceBaselineAsync(
     frequencyMode: nativeSol.frequencyMode,
     commonEpochs: nativeSol.commonEpochs,
     cycleSlips: nativeSol.cycleSlips,
+    zwdEstimatedMm: nativeSol.zwdEstimatedMm,
+    tideCorrectionApplied: nativeSol.tideCorrectionApplied,
     diagnostics: nativeSol.diagnostics,
   };
 }
@@ -193,7 +207,10 @@ export async function solveDoubleDifferenceBaselineAsync(
 /**
  * Builds standard closed-loop network baseline topology (CORS-Rover + CORS-CORS + Rover-Rover)
  */
-export function buildNetworkBaselineJobs(stations: Record<string, Station>): WorkerBaselineJob[] {
+export function buildNetworkBaselineJobs(
+  stations: Record<string, Station>,
+  minSessionMinutes = 60
+): WorkerBaselineJob[] {
   const stationList = Object.values(stations);
   if (stationList.length < 2) return [];
 
@@ -237,6 +254,11 @@ export function buildNetworkBaselineJobs(stations: Record<string, Station>): Wor
     if (processedKeys.has(pairKey)) continue;
     processedKeys.add(pairKey);
 
+    // Only build baseline jobs for pairs that satisfy minimum common overlap duration
+    if (computeCommonOverlapMinutes(s1, s2) < minSessionMinutes) {
+      continue;
+    }
+
     jobs.push({
       id: `BASE_${String(bIdx).padStart(2, '0')}`,
       fromStn: s1,
@@ -256,7 +278,8 @@ export async function batchProcessNetworkBaselinesAsync(
   options: RtklibProcessingOptions = {},
   onProgress?: (progress: WorkerProgressMessage) => void
 ): Promise<BaselineVector[]> {
-  const jobs = buildNetworkBaselineJobs(stations);
+  const minSessionMin = options.minSessionMinutes ?? 60;
+  const jobs = buildNetworkBaselineJobs(stations, minSessionMin);
   if (jobs.length === 0) return [];
 
   const stationFiles = getCachedFilesRecord();
@@ -299,6 +322,9 @@ export async function batchProcessNetworkBaselinesAsync(
             elevationMaskDeg: options.elevationMaskDeg ?? 10,
             ratioThreshold: options.ratioThreshold ?? 3.0,
             frequencies: options.frequencies ?? 'L1+L2',
+            zwdThresholdKm: options.zwdThresholdKm ?? 15,
+            enableSolidEarthTide: options.enableSolidEarthTide ?? true,
+            minSessionMinutes: minSessionMin,
           },
         };
 
@@ -324,6 +350,9 @@ export async function batchProcessNetworkBaselinesAsync(
       elevationMaskDeg: options.elevationMaskDeg,
       ratioThreshold: options.ratioThreshold,
       frequencies: options.frequencies,
+      zwdThresholdKm: options.zwdThresholdKm,
+      enableSolidEarthTide: options.enableSolidEarthTide,
+      minSessionMinutes: minSessionMin,
     });
     results.push(sol);
 

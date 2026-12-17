@@ -69,6 +69,17 @@ import {
   getUnconfirmedHeightTypeStations,
 } from '../utils/antennaCatalogManager';
 import {
+  classifyStationDuration,
+  getBlockedDurationStations,
+  getShortWarningDurationStations,
+  isEpochTransformRequired,
+  isStationVelocityEntered,
+  getMissingVelocityStations,
+  getStationObservationEpochDecimal,
+  isFixedReferenceStation,
+  resolveEffectiveStationVelocity,
+} from '../utils/gnssQcGates';
+import {
   Radio,
   Upload,
   Trash2,
@@ -179,6 +190,10 @@ export const StationsAntennaTab: React.FC<Props> = ({
   const [editHeightType, setEditHeightType] = useState<AntennaHeightType>('vertical');
   const [editRadius, setEditRadius] = useState<number>(0.09);
   const [editOffset, setEditOffset] = useState<number>(0);
+  const [editVe, setEditVe] = useState<number>(0);
+  const [editVn, setEditVn] = useState<number>(0);
+  const [editVu, setEditVu] = useState<number>(0);
+  const [editVelocityEntered, setEditVelocityEntered] = useState<boolean>(false);
 
   // Dedicated Antenna Selection Modal State (from NOAA catalog)
   const [isAntennaModalOpen, setIsAntennaModalOpen] = useState(false);
@@ -228,6 +243,25 @@ export const StationsAntennaTab: React.FC<Props> = ({
     return getUnconfirmedHeightTypeStations(sortedStations);
   }, [sortedStations]);
 
+  const minSessionMinutes = config?.minSessionMinutes ?? 60;
+  const recommendedSessionMinutes = config?.recommendedSessionMinutes ?? 120;
+
+  const blockedDurationStations = useMemo(() => {
+    return getBlockedDurationStations(sortedStations, minSessionMinutes);
+  }, [sortedStations, minSessionMinutes]);
+
+  const shortWarningDurationStations = useMemo(() => {
+    return getShortWarningDurationStations(sortedStations, minSessionMinutes, recommendedSessionMinutes);
+  }, [sortedStations, minSessionMinutes, recommendedSessionMinutes]);
+
+  const epochTransformNeeded = useMemo(() => {
+    return isEpochTransformRequired(sortedStations, config);
+  }, [sortedStations, config]);
+
+  const missingVelocityStations = useMemo(() => {
+    return getMissingVelocityStations(sortedStations, config);
+  }, [sortedStations, config]);
+
   // All known antennas (Built-in NOAA ANTCAL + User-Uploaded Custom ATX)
   const allKnownAntennas = useMemo(() => {
     return getAllKnownAntennas();
@@ -273,6 +307,11 @@ export const StationsAntennaTab: React.FC<Props> = ({
     setEditHeightType(st.antenna?.heightType || 'vertical');
     setEditRadius(st.antenna?.radius || 0.09);
     setEditOffset(st.antenna?.verticalOffset || 0);
+    const resolvedVel = resolveEffectiveStationVelocity(st, stations, config);
+    setEditVe(st.velocity?.enteredByUser ? st.velocity.veMmYr : (resolvedVel?.veMmYr ?? 0));
+    setEditVn(st.velocity?.enteredByUser ? st.velocity.vnMmYr : (resolvedVel?.vnMmYr ?? 0));
+    setEditVu(st.velocity?.enteredByUser ? st.velocity.vuMmYr : (resolvedVel?.vuMmYr ?? 0));
+    setEditVelocityEntered(st.velocity?.enteredByUser ?? false);
   };
 
   /**
@@ -309,6 +348,15 @@ export const StationsAntennaTab: React.FC<Props> = ({
       groundH: baseGroundH,
       arpH: Number((baseGroundH + apcCalc.hArp).toFixed(4)),
       apcH: Number((baseGroundH + apcCalc.hApcL3).toFixed(4)),
+      velocity: editVelocityEntered
+        ? {
+            veMmYr: editVe,
+            vnMmYr: editVn,
+            vuMmYr: editVu,
+            enteredByUser: true,
+            source: 'USER',
+          }
+        : undefined,
       antenna: {
         ...editStation.antenna,
         measuredHeight: editMeasuredH,
@@ -325,7 +373,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
 
     onUpdateStation(updated);
     setEditStation(null);
-    setUploadFeedback(`"${updated.name}" nokta özellikleri, ölçü türü ve alet yüksekliği onaylandı.`);
+    setUploadFeedback(`"${updated.name}" nokta özellikleri, ölçü türü ve epok hız bilgileri kaydedildi.`);
   };
 
   /**
@@ -619,9 +667,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
    * Computes Weighted Least-Squares Multi-GNSS SPP initial coordinates from real RINEX files
    */
   const handleRunBatchSpp = async () => {
-    const hasOrbit = !!sp3Orbit || Object.keys(ephemerisMap).length > 0;
-    if (!hasOrbit) {
-      setUploadFeedback('SPP başlangıç konumu hesabı için önce IGS .SP3 veya RINEX Navigasyon (.nav/.n/.g) dosyası yükleyiniz.');
+    if (!sp3Orbit) {
+      setUploadFeedback('SPP ve baz çözümü için önce yalnızca IGS Hassas Yörünge (.SP3) dosyası yükleyiniz.');
       return;
     }
 
@@ -884,7 +931,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="flex items-start gap-3.5">
               <div className="w-11 h-11 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-                <AlertTriangle className="w-6 h-6 text-white animate-pulse" />
+                <AlertTriangle className="w-6 h-6 text-white" />
               </div>
               <div className="space-y-1">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -990,6 +1037,73 @@ export const StationsAntennaTab: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Minimum Session Duration Hard Block Banner (< 60 min) */}
+      {blockedDurationStations.length > 0 && (
+        <div className="bg-rose-50 border border-rose-300 rounded-xl p-4 text-rose-950 space-y-2">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-2 font-bold text-sm">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>✖ Yetersiz Gözlem Süresi (&lt; {minSessionMinutes} dk) — İşlem Bloke Edildi</span>
+            </div>
+            <span className="text-[11px] font-mono font-bold text-rose-900">
+              {blockedDurationStations.length} İstasyon Yetersiz
+            </span>
+          </div>
+          <p className="text-xs text-rose-900 leading-relaxed">
+            Çift farklı bağlı ağ çözümünde faz belirsizliklerinin güvenli yakınsaması için en az <strong>{minSessionMinutes} dakika</strong> kesintisiz gözlem zorunludur.
+            Bloke edilen noktalar: <strong className="font-mono">{blockedDurationStations.map((s) => `${s.name} (${classifyStationDuration(s, minSessionMinutes, recommendedSessionMinutes).formattedDuration})`).join(', ')}</strong>.
+          </p>
+        </div>
+      )}
+
+      {/* Short Session Warning Banner (60 - 120 min) */}
+      {shortWarningDurationStations.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 text-amber-950 space-y-1.5">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-2 font-bold text-sm">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>▲ Kısa Oturum Uyarısı (1–2 Saat Arası)</span>
+            </div>
+            <span className="text-[11px] font-mono font-bold text-amber-900">
+              Önerilen: ≥ 2 Saat
+            </span>
+          </div>
+          <p className="text-xs text-amber-900 leading-relaxed">
+            <strong className="font-mono">{shortWarningDurationStations.map((s) => `${s.name} (${classifyStationDuration(s, minSessionMinutes, recommendedSessionMinutes).formattedDuration})`).join(', ')}</strong> noktaları 1–2 saat aralığındadır; işlem yapılabilir ancak 2 saatin üzerindeki oturumlara göre düşey duyarlık daha düşük olabilir.
+          </p>
+        </div>
+      )}
+
+      {/* Mandatory User-Entered Velocity Banner for Fixed/CORS Stations when Epoch Transform Active */}
+      {epochTransformNeeded && missingVelocityStations.length > 0 && (
+        <div className="bg-indigo-50 border border-indigo-300 rounded-xl p-4 text-indigo-950 space-y-2.5">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-2 font-bold text-sm">
+              <Activity className="w-4 h-4 text-indigo-700 shrink-0" />
+              <span>▲ Sabit (CORS) İstasyon Hız Vektörü Girilmesi Zorunlu ({missingVelocityStations.length} Sabit İstasyon)</span>
+            </div>
+            <span className="text-[11px] font-mono font-bold text-indigo-900">
+              Hedef Epok: {(config?.targetEpoch ?? 2005.0).toFixed(1)}
+            </span>
+          </div>
+          <p className="text-xs text-indigo-900 leading-relaxed">
+            Epok hız dönüşümü etkin olduğundan, sabit (CORS) referans istasyonlarının hız bileşenleri (<strong>Ve, Vn, Vu mm/yıl</strong>) girilmelidir. Gezici (Rover) noktaların hızları bu sabit istasyonlardan <strong>Ters Mesafe Ağırlıklı Enterpolasyon (IDW)</strong> ile otomatik hesaplanır.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {missingVelocityStations.map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => handleOpenEditModal(st)}
+                className="bg-white hover:bg-indigo-100 border border-indigo-300 px-3 py-1 rounded-lg text-xs font-mono font-bold text-indigo-950 cursor-pointer transition"
+              >
+                {st.name} &rarr; Sabit Hız Gir
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 3 Main Action Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* Card 1: Dengelenecek Noktalar (Rover) */}
@@ -1060,7 +1174,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Card 3: IGS Hassas Yörünge (.SP3) ve RINEX Navigasyon (.nav/.n/.g) */}
+        {/* Card 3: IGS Hassas Yörünge (.SP3) — Yalnızca .SP3 */}
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-col justify-between hover:border-amber-300 transition">
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -1068,33 +1182,28 @@ export const StationsAntennaTab: React.FC<Props> = ({
                 3
               </span>
               <div className="flex items-center gap-1">
-                {Object.keys(ephemerisMap).length > 0 && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-indigo-100 text-indigo-800 border-indigo-300">
-                    NAV ({Object.keys(ephemerisMap).length} SV)
-                  </span>
-                )}
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                     loadedSp3File
                       ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
                       : 'bg-amber-50 text-amber-800 border-amber-200'
                   }`}
                 >
-                  {loadedSp3File ? `SP3 (${loadedSp3File.satelliteCount} SV)` : igsOrbitInfo ? `${igsOrbitInfo.productType}` : 'SP3 / NAV'}
+                  {loadedSp3File ? `● SP3 (${loadedSp3File.satelliteCount} SV)` : igsOrbitInfo ? `${igsOrbitInfo.productType}` : 'SP3 GEREKLİ'}
                 </span>
               </div>
             </div>
             <div>
               <div className="flex items-center gap-1.5">
-                <h3 className="text-xs font-bold text-slate-900">Uydu Yörüngeleri (.SP3 &amp; .NAV)</h3>
+                <h3 className="text-xs font-bold text-slate-900">IGS Hassas Yörünge (.SP3)</h3>
                 <Sparkles className="w-3.5 h-3.5 text-amber-500" />
               </div>
               <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
                 {loadedSp3File
                   ? `${loadedSp3File.fileName} aktif (${loadedSp3File.epochCount} epok, 10-pt Lagrange).`
                   : igsOrbitInfo
-                  ? `Hafta: ${igsOrbitInfo.gpsWeek}-${igsOrbitInfo.dayOfWeek} (DOY ${igsOrbitInfo.doy}). GPS, GLONASS, Galileo.`
-                  : 'Gerçek çift fark ve skyplot için SP3 veya yayın (.nav/.n/.g) yükleyiniz.'}
+                  ? `Hafta: ${igsOrbitInfo.gpsWeek}-${igsOrbitInfo.dayOfWeek} (DOY ${igsOrbitInfo.doy}). Yalnızca .SP3 hassas yörünge kabul edilir.`
+                  : 'Çift fark baz çözümü için yalnızca IGS hassas yörünge (.SP3 / .sp3.gz) dosyası yükleyiniz.'}
               </p>
             </div>
           </div>
@@ -1105,27 +1214,11 @@ export const StationsAntennaTab: React.FC<Props> = ({
               <span>{loadedSp3File ? '.SP3 Değiştir' : '.SP3 / .gz Yükle'}</span>
               <input
                 type="file"
-                accept=".sp3,.eph,.clk,.SP3,.gz,.Z"
+                accept=".sp3,.eph,.SP3,.gz,.Z"
                 onChange={handleSp3Upload}
                 className="hidden"
               />
             </label>
-            {onUploadNavFile && (
-              <label
-                className="py-2 px-2.5 text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-xs transition cursor-pointer inline-flex items-center gap-1"
-                title="GPS (.n/.nav), GLONASS (.g) veya Karma (.p/.rnx) Navigasyon Dosyaları Yükle"
-              >
-                <Upload className="w-3 h-3" />
-                <span>.NAV / .N / .G</span>
-                <input
-                  type="file"
-                  multiple
-                  accept=".nav,.n,.g,.p,.rnx,.NAV,.N,.G,.P,.RNX,.23n,.24n,.25n,.26n,.23g,.24g,.25g,.26g,.23p,.24p,.25p,.26p"
-                  onChange={onUploadNavFile}
-                  className="hidden"
-                />
-              </label>
-            )}
             {igsOrbitInfo && (
               <a
                 href={igsOrbitInfo.cddisUrl}
@@ -1223,6 +1316,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
                   <th className="py-2.5 px-3">GNSS Anteni</th>
                   <th className="py-2.5 px-3 text-right">Alet Yük. (m)</th>
                   <th className="py-2.5 px-3 text-center">Yük. Tipi</th>
+                  <th className="py-2.5 px-3 text-center">Süre &amp; Veri %</th>
+                  <th className="py-2.5 px-3 text-center">Hız (Ve/Vn/Vu mm/yıl)</th>
                   <th className="py-2.5 px-3 text-center">GPS Week Day</th>
                   <th className="py-2.5 px-3 text-left">Başlangıç Zamanı</th>
                   <th className="py-2.5 px-3 text-left">Bitiş Zamanı</th>
@@ -1235,6 +1330,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
                   const isCalibrated = isStationAntennaCalibrated(st);
                   const matchResult = findAntennaInCatalog(st.antenna?.model || st.antenna?.rawRinexModel || '');
                   const matchedCal = matchResult?.calibration || matchAntennaInNoaaCatalog(st.antenna?.model || '');
+                  const durAssessment = classifyStationDuration(st, minSessionMinutes, recommendedSessionMinutes);
+                  const velEntered = isStationVelocityEntered(st, config);
 
                   const gpsWeekDayStr = getGpsWeekDay(
                     st.occupation?.firstEpochDate || st.observationDateStr
@@ -1244,8 +1341,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
                     <tr
                       key={st.id}
                       className={`transition ${
-                        !isCalibrated
-                          ? 'bg-rose-50/60 hover:bg-rose-100/60 border-l-4 border-l-rose-500'
+                        !isCalibrated || durAssessment.status === 'BLOCKED'
+                          ? 'bg-rose-50/70 hover:bg-rose-100/60'
                           : 'hover:bg-slate-50/80'
                       }`}
                     >
@@ -1278,17 +1375,17 @@ export const StationsAntennaTab: React.FC<Props> = ({
                       </td>
 
                       {/* 3. Y (Sağa Değer) */}
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-800 whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-800 whitespace-nowrap">
                         {(st.projY || 0).toFixed(3)}
                       </td>
 
                       {/* 4. X (Yukarı Değer) */}
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-800 whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-800 whitespace-nowrap">
                         {(st.projX || 0).toFixed(3)}
                       </td>
 
                       {/* 5. Z (Elipsoidal Kot - Zemin) */}
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-800 whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-800 whitespace-nowrap">
                         {(st.h || 0).toFixed(3)}
                       </td>
 
@@ -1297,7 +1394,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
                         {!isCalibrated ? (
                           <div className="flex flex-col gap-1 py-1">
                             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-rose-100 border border-rose-300 rounded-md text-rose-950 font-bold text-xs shadow-2xs">
-                              <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 animate-pulse" />
+                              <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                               <span className="truncate max-w-[170px]" title={st.antenna?.model || st.antenna?.rawRinexModel}>
                                 {st.antenna?.model || st.antenna?.rawRinexModel || 'Tanımsız Anten'}
                               </span>
@@ -1392,11 +1489,18 @@ export const StationsAntennaTab: React.FC<Props> = ({
                       {/* 8. Yükseklik Tipi */}
                       <td className="py-2.5 px-3 text-center whitespace-nowrap">
                         {isStationHeightTypeConfirmed(st) ? (
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                            st.antenna?.heightType === 'slant'
-                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                              : 'bg-sky-100 text-sky-800 border border-sky-300'
-                          }`}>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                              st.antenna?.heightType === 'slant'
+                                ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                : 'bg-sky-100 text-sky-800 border border-sky-300'
+                            }`}
+                            title={
+                              st.antenna?.heightTypeSource === 'RINEX_COMMENT'
+                                ? 'Anten ölçü türü RINEX verisinden otomatik olarak okundu'
+                                : 'Anten ölçü türü kullanıcı tarafından onaylandı'
+                            }
+                          >
                             {st.antenna?.heightType === 'slant' ? 'Eğik (Sehpa)' : 'Düşey (Pilye)'}
                           </span>
                         ) : (
@@ -1410,6 +1514,91 @@ export const StationsAntennaTab: React.FC<Props> = ({
                             <span>Onay Gerekli (Seç)</span>
                           </button>
                         )}
+                      </td>
+
+                      {/* 8b. Süre & Veri % */}
+                      <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                        <div className="flex flex-col items-center gap-0.5">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                            durAssessment.status === 'BLOCKED'
+                              ? 'bg-rose-100 text-rose-900 border-rose-300'
+                              : durAssessment.status === 'SHORT_WARN'
+                              ? 'bg-amber-100 text-amber-900 border-amber-300'
+                              : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                          }`}>
+                            {durAssessment.status === 'BLOCKED' ? '✖ ' : durAssessment.status === 'SHORT_WARN' ? '▲ ' : '● '}
+                            {durAssessment.formattedDuration}
+                          </span>
+                          <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                            {st.occupation?.completenessPct !== undefined ? `%${st.occupation.completenessPct.toFixed(0)} veri` : '-'}
+                            {st.occupation?.hasDualFreq !== undefined ? ` • ${st.occupation.hasDualFreq ? 'L1+L2' : 'Tek Fr'}` : ''}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* 8c. Hız Vektörü (Ve/Vn/Vu) */}
+                      <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                        {(() => {
+                          if (config?.enableEpochTransform === false) {
+                            return <span className="text-[10px] text-slate-400 font-mono">Dönüşüm Kapalı</span>;
+                          }
+                          const isFixedSt = isFixedReferenceStation(st);
+                          const resolvedVel = resolveEffectiveStationVelocity(st, stations, config);
+                          if (st.velocity?.enteredByUser) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditModal(st)}
+                                className="px-2 py-0.5 rounded text-[10px] font-mono tabular-nums font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 cursor-pointer transition"
+                                title={
+                                  isFixedSt
+                                    ? 'Sabit istasyon için girilen hız vektörü (düzenlemek için tıklayınız)'
+                                    : 'Gezici nokta için kullanıcı tanımlı özel hız (düzenlemek / IDW moduna dönmek için tıklayınız)'
+                                }
+                              >
+                                ● {st.velocity.veMmYr.toFixed(1)}/{st.velocity.vnMmYr.toFixed(1)}/{st.velocity.vuMmYr.toFixed(1)}
+                              </button>
+                            );
+                          }
+                          if (!isFixedSt) {
+                            if (resolvedVel) {
+                              const tag = resolvedVel.source === 'FIXED_TRANSFER' ? 'CORS' : 'IDW';
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditModal(st)}
+                                  className="px-2 py-0.5 rounded text-[10px] font-mono tabular-nums font-semibold bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 cursor-pointer transition"
+                                  title={`Sabit istasyonlardan otomatik hesaplandı (${resolvedVel.referenceStations.join(', ')}). İsteğe bağlı özel hız girmek için tıklayınız.`}
+                                >
+                                  ≈ {resolvedVel.veMmYr.toFixed(1)}/{resolvedVel.vnMmYr.toFixed(1)}/{resolvedVel.vuMmYr.toFixed(1)} ({tag})
+                                </button>
+                              );
+                            }
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditModal(st)}
+                                className="px-2 py-0.5 rounded text-[10px] font-mono text-slate-600 bg-slate-100 hover:bg-slate-200 border border-slate-300 cursor-pointer transition"
+                                title="Sabit (CORS) istasyon hızı girildiğinde IDW ile otomatik hesaplanır"
+                              >
+                                CORS Hızı Bekliyor
+                              </button>
+                            );
+                          }
+                          if (!velEntered) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditModal(st)}
+                                className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 hover:bg-indigo-200 text-indigo-950 border border-indigo-400 cursor-pointer transition"
+                                title="Sabit (CORS) istasyon için epok hız vektörü girmek zorunludur"
+                              >
+                                ▲ Sabit Hız Gir
+                              </button>
+                            );
+                          }
+                          return <span className="text-[10px] text-slate-500 font-mono">● Aynı Epok</span>;
+                        })()}
                       </td>
 
                       {/* 9. GPS Week Day */}
@@ -1649,7 +1838,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
                           </>
                         ) : (
                           <>
-                            <AlertTriangle className="w-4 h-4 text-rose-600 animate-pulse" />
+                            <AlertTriangle className="w-4 h-4 text-rose-600" />
                             <span>ANTEX Kalibrasyonu Eksik (Baz Çözümü Engellendi)</span>
                           </>
                         )}
@@ -1762,6 +1951,135 @@ export const StationsAntennaTab: React.FC<Props> = ({
                       * <strong>IGS ANTEX 1.4 (Bölüm 3)</strong> standardına göre ortalama faz merkezi konumu: 
                       <span className="font-mono text-purple-700"> r_APC = r_ARP + PCO</span> (Kuzey, Doğu, Yukarı) bağıntısıyla hesaplanır.
                     </p>
+                  </div>
+                );
+              })()}
+
+              {/* Station Velocity Input Section for Epoch Transformation */}
+              {(() => {
+                const isFixedEdit = isFixedReferenceStation(editStation);
+                const idwPreview = !isFixedEdit
+                  ? resolveEffectiveStationVelocity(
+                      { ...editStation, velocity: undefined },
+                      stations,
+                      config
+                    )
+                  : null;
+                return (
+                  <div className="p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div>
+                        <span className="font-bold text-indigo-950 block">
+                          {isFixedEdit
+                            ? 'Sabit (CORS) İstasyon Hız Vektörü (Zorunlu)'
+                            : 'Gezici (Rover) Nokta Hız Vektörü (Otomatik IDW / İsteğe Bağlı)'}
+                        </span>
+                        <span className="text-[10px] text-indigo-800 font-mono">
+                          Gözlem Epoku: {getStationObservationEpochDecimal(editStation).toFixed(3)} &rarr; Hedef Epok: {(config?.targetEpoch ?? 2005.0).toFixed(1)}
+                        </span>
+                      </div>
+                      {isFixedEdit ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditVe(0);
+                            setEditVn(0);
+                            setEditVu(0);
+                            setEditVelocityEntered(true);
+                          }}
+                          className="px-2 py-1 bg-white hover:bg-indigo-100 border border-indigo-300 rounded text-[10px] font-bold text-indigo-900 cursor-pointer"
+                        >
+                          0.0 mm/yıl (Hareketsiz Onayla)
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditVe(idwPreview?.veMmYr ?? 0);
+                            setEditVn(idwPreview?.vnMmYr ?? 0);
+                            setEditVu(idwPreview?.vuMmYr ?? 0);
+                            setEditVelocityEntered(false);
+                          }}
+                          className="px-2 py-1 bg-white hover:bg-sky-100 border border-sky-300 rounded text-[10px] font-bold text-sky-900 cursor-pointer"
+                        >
+                          Otomatik IDW Enterpolasyonunu Kullan
+                        </button>
+                      )}
+                    </div>
+
+                    {!isFixedEdit && (
+                      <div className="p-2 bg-sky-50 border border-sky-200 rounded text-[11px] text-sky-950 leading-relaxed">
+                        {idwPreview ? (
+                          <span>
+                            Sabit istasyonlardan ({idwPreview.referenceStations.join(', ')}) IDW ile hesaplanan hız:{' '}
+                            <strong className="font-mono">
+                              Ve={idwPreview.veMmYr.toFixed(2)}, Vn={idwPreview.vnMmYr.toFixed(2)}, Vu={idwPreview.vuMmYr.toFixed(2)} mm/yıl
+                            </strong>
+                            . Yalnızca fay geçişi gibi özel durumlar için manuel değiştiriniz.
+                          </span>
+                        ) : (
+                          <span>
+                            Gezici nokta hızı sabit (CORS) istasyonlardan otomatik hesaplanır. Sabit istasyonlara hız girildiğinde otomatik güncellenecektir.
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Ve (Doğu mm/yıl)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={editVe}
+                          onChange={(e) => {
+                            setEditVe(parseFloat(e.target.value) || 0);
+                            setEditVelocityEntered(true);
+                          }}
+                          className="w-full px-2 py-1.5 border border-slate-300 rounded font-mono tabular-nums font-bold text-slate-900 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Vn (Kuzey mm/yıl)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={editVn}
+                          onChange={(e) => {
+                            setEditVn(parseFloat(e.target.value) || 0);
+                            setEditVelocityEntered(true);
+                          }}
+                          className="w-full px-2 py-1.5 border border-slate-300 rounded font-mono tabular-nums font-bold text-slate-900 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Vu (Düşey mm/yıl)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={editVu}
+                          onChange={(e) => {
+                            setEditVu(parseFloat(e.target.value) || 0);
+                            setEditVelocityEntered(true);
+                          }}
+                          className="w-full px-2 py-1.5 border border-slate-300 rounded font-mono tabular-nums font-bold text-slate-900 bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-2 text-[11px] font-semibold text-indigo-950 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editVelocityEntered}
+                        onChange={(e) => setEditVelocityEntered(e.target.checked)}
+                        className="w-3.5 h-3.5 text-indigo-600 rounded border-indigo-300"
+                      />
+                      <span>
+                        {isFixedEdit
+                          ? 'Sabit istasyon hız vektörünü onayla'
+                          : 'Özel kullanıcı hızı kullan (işaretlenmezse sabit istasyonlardan IDW ile otomatik hesaplanır)'}
+                      </span>
+                    </label>
                   </div>
                 );
               })()}

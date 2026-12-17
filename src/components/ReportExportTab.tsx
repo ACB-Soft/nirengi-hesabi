@@ -149,11 +149,23 @@ export const ReportExportTab: React.FC<Props> = ({
     reportTxt += `PROJE BİLGİLERİ:\n`;
     reportTxt += `Proje Adı           : ${config.projectName}\n`;
     reportTxt += `Mühendis / Firma    : ${config.surveyor}\n`;
-    reportTxt += `İdare / Kurum       : ${config.institution}\n`;
+    reportTxt += `Kontrol Eden        : ${config.checker || '-'}\n`;
     reportTxt += `Koordinat Sistemi   : ${config.crsSystem} (DOM: ${config.dom} Derece)\n`;
     reportTxt += `Referans Elipsoidi  : ${config.ellipsoid} (a=6378137.0 m, 1/f=298.257222101)\n`;
     reportTxt += `Dengeleme Modu      : İz Minimizasyonlu 3D Serbest Ağ Dengelemesi (N+)\n`;
     reportTxt += `Hesaplama Tarihi    : ${new Date().toLocaleString('tr-TR')}\n\n`;
+
+    if (adjustmentResult.processingStandards) {
+      const ps = adjustmentResult.processingStandards;
+      reportTxt += `HESAPLAMA STANDARTLARI VE MODELLER:\n`;
+      reportTxt += `Yörünge Kaynağı     : IGS .${ps.orbitSource} (Hassas Yörünge)\n`;
+      reportTxt += `Troposfer Modeli    : ${ps.tropoModel} (Eşik: ${ps.zwdThresholdKm} km)\n`;
+      reportTxt += `Katı Yer Gelgiti    : ${ps.solidEarthTide ? 'IERS Degree-2 Aktif' : 'Kapalı'}\n`;
+      reportTxt += `Anten Kalibrasyonu  : ${ps.antexSource}\n`;
+      reportTxt += `Yükseklik Maskesi   : ${ps.elevationMaskDeg} Derece | Min. Oturum: ${ps.minSessionMin} dk\n`;
+      reportTxt += `Epok Dönüşümü       : ${adjustmentResult.epochTransformApplied ? `${adjustmentResult.observationEpoch?.toFixed(3)} -> ${adjustmentResult.targetEpoch?.toFixed(1)}` : 'Gözlem Epoku'}\n`;
+      reportTxt += `Düşük Belirsizlik   : ${ps.downweightedBaselineCount} baz (<%50) ağırlığı düşürüldü\n\n`;
+    }
 
     reportTxt += `DENGELEME İSTATİSTİKLERİ:\n`;
     reportTxt += `Birim Ölçü St. Hatası (sigma_0) : ${adjustmentResult.sigma0Aposteriori.toFixed(4)}\n`;
@@ -170,8 +182,8 @@ export const ReportExportTab: React.FC<Props> = ({
     reportTxt += `Baarda w-testi Kaba Hatalar     : ${adjustmentResult.outliers.length > 0 ? adjustmentResult.outliers.join(', ') : 'Kaba Hata Tespit Edilmedi'}\n\n`;
 
     reportTxt += `--------------------------------------------------------------------------------\n`;
-    reportTxt += `DENGELENMİŞ KOORDİNATLAR VE HATA ELİPSLERİ:\n`;
-    reportTxt += `Nokta       X(m)         Y(m)         Z(m)       TM-Y(m)      TM-X(m)     H_zemin(m)  H_ARP(m)    H_APC(m)  sE(mm)  sN(mm)  sU(mm)   a(mm)   b(mm) Az(G)\n`;
+    reportTxt += `DENGELENMİŞ KOORDİNATLAR VE %95 KONUMSAL BELİRSİZLİK (PU):\n`;
+    reportTxt += `Nokta       X(m)         Y(m)         Z(m)       TM-Y(m)      TM-X(m)     H_zemin(m)  H_ARP(m)    H_APC(m)  sE(mm)  sN(mm)  sU(mm)  PU_Y95  PU_D95   a(mm)   b(mm) Az(G)\n`;
     reportTxt += `--------------------------------------------------------------------------------\n`;
 
     Object.values(adjustmentResult.stations).forEach((st) => {
@@ -201,16 +213,18 @@ export const ReportExportTab: React.FC<Props> = ({
       const sx = (st.sigmaEast ?? st.sigmaX ?? 0).toFixed(1).padStart(7);
       const sy = (st.sigmaNorth ?? st.sigmaY ?? 0).toFixed(1).padStart(7);
       const sz = (st.sigmaUp ?? st.sigmaZ ?? 0).toFixed(1).padStart(7);
+      const puH = (st.puHorizontal95Mm ?? 0).toFixed(1).padStart(7);
+      const puV = (st.puVertical95Mm ?? 0).toFixed(1).padStart(7);
       const a = (st.semiMajor ?? 0).toFixed(1).padStart(7);
       const b = (st.semiMinor ?? 0).toFixed(1).padStart(7);
       const az = (st.ellipseAzimuth ?? 0).toFixed(1).padStart(6);
 
-      reportTxt += `${name} ${x} ${y} ${z} ${py} ${px} ${hz} ${ha} ${hp} ${sx} ${sy} ${sz} ${a} ${b} ${az}\n`;
+      reportTxt += `${name} ${x} ${y} ${z} ${py} ${px} ${hz} ${ha} ${hp} ${sx} ${sy} ${sz} ${puH} ${puV} ${a} ${b} ${az}\n`;
     });
 
     reportTxt += `\n--------------------------------------------------------------------------------\n`;
     reportTxt += `BAZ VEKTÖRLERİ VE DÜZELTME KALINTILARI:\n`;
-    reportTxt += `BazID       Başlangıç->Bitiş     Uzunluk(m)    dX(m)       dY(m)       dZ(m)      vx(mm)   vy(mm)   vz(mm)  vMek(mm)  w-Test\n`;
+    reportTxt += `BazID       Başlangıç->Bitiş     Uzunluk(m)    dX(m)       dY(m)       dZ(m)     %Fix    dZWD(mm)  vx(mm)   vy(mm)   vz(mm)  vMek(mm)  w-Test\n`;
     reportTxt += `--------------------------------------------------------------------------------\n`;
 
     adjustmentResult.baselines.forEach((b) => {
@@ -220,13 +234,15 @@ export const ReportExportTab: React.FC<Props> = ({
       const dx = b.dX.toFixed(3).padStart(11);
       const dy = b.dY.toFixed(3).padStart(11);
       const dz = b.dZ.toFixed(3).padStart(11);
+      const fx = (b.fixedAmbiguityPct !== undefined ? `${b.fixedAmbiguityPct.toFixed(0)}%` : '-').padStart(7);
+      const zw = (b.zwdEstimatedMm !== undefined ? b.zwdEstimatedMm.toFixed(1) : '-').padStart(10);
       const vx = (b.vX ?? 0).toFixed(1).padStart(8);
       const vy = (b.vY ?? 0).toFixed(1).padStart(8);
       const vz = (b.vZ ?? 0).toFixed(1).padStart(8);
       const vm = (b.spatialV ?? 0).toFixed(1).padStart(9);
       const wt = (b.wTest ?? 0).toFixed(2).padStart(7);
 
-      reportTxt += `${id} ${route} ${len} ${dx} ${dy} ${dz} ${vx} ${vy} ${vz} ${vm} ${wt}\n`;
+      reportTxt += `${id} ${route} ${len} ${dx} ${dy} ${dz} ${fx} ${zw} ${vx} ${vy} ${vz} ${vm} ${wt}\n`;
     });
 
     const blob = new Blob([reportTxt], { type: 'text/plain;charset=utf-8' });
@@ -669,11 +685,178 @@ export const ReportExportTab: React.FC<Props> = ({
           </div>
         </div>
 
+        {/* Hesaplama Standartları ve Kullanılan Modeller */}
+        {adjustmentResult.processingStandards && (
+          <div className="border border-slate-200 rounded-xl p-4 space-y-2.5 bg-slate-50 print:bg-transparent">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+              <span className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                <Sliders className="w-4 h-4 text-sky-700" />
+                <span>Hesaplama Standartları ve Kullanılan Modeller</span>
+              </span>
+              <span className="text-[10px] font-mono text-slate-500">
+                Çift Farklı Bağlı Ağ &bull; IERS 2010
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
+              <div>
+                <span className="text-slate-500 block text-[10px]">Yörünge / Saat:</span>
+                <strong className="text-slate-900 font-mono">IGS .{adjustmentResult.processingStandards.orbitSource} (Hassas Yörünge)</strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block text-[10px]">Troposfer &amp; Eşlik:</span>
+                <strong className="text-slate-900">{adjustmentResult.processingStandards.tropoModel}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block text-[10px]">Katı Yer Gelgiti:</span>
+                <strong className="text-slate-900">
+                  {adjustmentResult.processingStandards.solidEarthTide ? 'IERS Degree-2 Aktif' : 'Kapalı'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block text-[10px]">Anten &amp; Epok Dönüşümü:</span>
+                <strong className="text-slate-900 font-mono">
+                  {adjustmentResult.processingStandards.antexSource} &bull;{' '}
+                  {adjustmentResult.epochTransformApplied
+                    ? `${(adjustmentResult.observationEpoch ?? 2025).toFixed(2)} → ${(adjustmentResult.targetEpoch ?? 2005).toFixed(1)}`
+                    : 'Gözlem Epoku'}
+                </strong>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* SVG Network Topology & Reference Baseline Map */}
+        {Object.keys(adjustmentResult.stations).length >= 2 && (() => {
+          const stList = Object.values(adjustmentResult.stations);
+          const lons = stList.map((s) => s.adjustedLon ?? s.lon);
+          const lats = stList.map((s) => s.adjustedLat ?? s.lat);
+          const minLon = Math.min(...lons);
+          const maxLon = Math.max(...lons);
+          const minLat = Math.min(...lats);
+          const maxLat = Math.max(...lats);
+          const spanLon = Math.max(1e-5, maxLon - minLon);
+          const spanLat = Math.max(1e-5, maxLat - minLat);
+          const W = 680;
+          const H = 260;
+          const PAD_X = 70;
+          const PAD_Y = 38;
+          const project = (s: Station) => {
+            const lon = s.adjustedLon ?? s.lon;
+            const lat = s.adjustedLat ?? s.lat;
+            const x = PAD_X + ((lon - minLon) / spanLon) * (W - 2 * PAD_X);
+            const y = H - PAD_Y - ((lat - minLat) / spanLat) * (H - 2 * PAD_Y);
+            return { x, y };
+          };
+          const posMap = new Map<string, { x: number; y: number }>();
+          stList.forEach((s) => posMap.set(s.id, project(s)));
+          const showDistLabels = adjustmentResult.baselines.length <= 12;
+
+          return (
+            <div className="border border-slate-200 rounded-xl p-4 space-y-2.5 bg-white">
+              <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-100 pb-2">
+                <span className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                  <Share2 className="w-4 h-4 text-emerald-700" />
+                  <span>GNSS Ağ Topolojisi ve Referans Baz Bağlantı Şeması</span>
+                </span>
+                <div className="flex items-center gap-3 text-[10px] font-medium text-slate-600">
+                  <span className="flex items-center gap-1"><span className="text-emerald-700 font-bold">▲</span> Sabit / CORS</span>
+                  <span className="flex items-center gap-1"><span className="text-sky-700 font-bold">●</span> Ara Nokta (Rover)</span>
+                  <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-emerald-600" /> FIX</span>
+                  <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 border-t border-dashed border-amber-600" /> Düşük Belirsizlik / FLOAT</span>
+                </div>
+              </div>
+
+              <div className="w-full overflow-x-auto bg-slate-50/50 rounded-lg border border-slate-100">
+                <svg viewBox={`0 0 ${W} ${H}`} className="w-full max-h-[260px] mx-auto block">
+                  {/* Grid border */}
+                  <rect x="12" y="10" width={W - 24} height={H - 20} fill="none" stroke="#e2e8f0" strokeWidth="1" rx="6" />
+
+                  {/* Baselines */}
+                  {adjustmentResult.baselines.map((b) => {
+                    const p1 = posMap.get(b.fromId);
+                    const p2 = posMap.get(b.toId);
+                    if (!p1 || !p2) return null;
+                    const isWeak = b.solutionType !== 'FIX' || b.lowAmbiguityDownweighted;
+                    const mx = (p1.x + p2.x) / 2;
+                    const my = (p1.y + p2.y) / 2;
+                    return (
+                      <g key={b.id}>
+                        <line
+                          x1={p1.x}
+                          y1={p1.y}
+                          x2={p2.x}
+                          y2={p2.y}
+                          stroke={isWeak ? '#d97706' : '#059669'}
+                          strokeWidth={isWeak ? 1.5 : 1.8}
+                          strokeDasharray={isWeak ? '5 3' : undefined}
+                          opacity={0.85}
+                        />
+                        {showDistLabels && (
+                          <text
+                            x={mx}
+                            y={my - 4}
+                            textAnchor="middle"
+                            fontSize="9"
+                            fontFamily="monospace"
+                            fill="#475569"
+                          >
+                            {(b.length / 1000).toFixed(1)} km
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+
+                  {/* Station Nodes */}
+                  {stList.map((s) => {
+                    const p = posMap.get(s.id);
+                    if (!p) return null;
+                    const isCors = s.type === 'CORS' || (s.isFixed.x && s.isFixed.y && s.isFixed.z);
+                    return (
+                      <g key={s.id}>
+                        {isCors ? (
+                          <polygon
+                            points={`${p.x},${p.y - 7} ${p.x - 6},${p.y + 5} ${p.x + 6},${p.y + 5}`}
+                            fill="#047857"
+                            stroke="#ffffff"
+                            strokeWidth="1.5"
+                          />
+                        ) : (
+                          <circle
+                            cx={p.x}
+                            cy={p.y}
+                            r={5}
+                            fill="#0369a1"
+                            stroke="#ffffff"
+                            strokeWidth="1.5"
+                          />
+                        )}
+                        <text
+                          x={p.x}
+                          y={p.y + 17}
+                          textAnchor="middle"
+                          fontSize="10"
+                          fontWeight="bold"
+                          fontFamily="monospace"
+                          fill="#0f172a"
+                        >
+                          {s.name}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Table 1: Adjusted Coordinates & 3D Error Ellipses */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
-              1. Dengelenmiş Nokta Koordinatları ve %95 Güven Aralıklı Hata Elipsleri
+              1. Dengelenmiş Nokta Koordinatları, %95 PU ve Hata Elipsleri
             </h3>
             <span className="text-[10px] text-slate-500 font-mono">Tolerans Sınırı: a &le; 30 mm</span>
           </div>
@@ -690,6 +873,8 @@ export const ReportExportTab: React.FC<Props> = ({
                   <th className="p-2 text-right text-indigo-900">H_APC (m)</th>
                   <th className="p-2 text-right">σ_E (mm)</th>
                   <th className="p-2 text-right">σ_N (mm)</th>
+                  <th className="p-2 text-right bg-sky-50/70 text-sky-950">PU Yatay %95</th>
+                  <th className="p-2 text-right bg-sky-50/70 text-sky-950">PU Düşey %95</th>
                   <th className="p-2 text-right">a (mm)</th>
                   <th className="p-2 text-right">b (mm)</th>
                   <th className="p-2 text-right">c (mm)</th>
@@ -734,6 +919,8 @@ export const ReportExportTab: React.FC<Props> = ({
                       <td className="p-2 text-right text-indigo-800">{apcH.toFixed(4)}</td>
                       <td className="p-2 text-right text-slate-600">{(st.sigmaEast ?? st.sigmaX ?? 0).toFixed(1)}</td>
                       <td className="p-2 text-right text-slate-600">{(st.sigmaNorth ?? st.sigmaY ?? 0).toFixed(1)}</td>
+                      <td className="p-2 text-right font-bold text-sky-900 bg-sky-50/30">{(st.puHorizontal95Mm ?? 0).toFixed(1)}</td>
+                      <td className="p-2 text-right font-bold text-sky-900 bg-sky-50/30">{(st.puVertical95Mm ?? 0).toFixed(1)}</td>
                       <td className="p-2 text-right font-bold text-slate-900">
                         {isFixed ? '0.0 (Sabit)' : a.toFixed(1)}
                       </td>
@@ -775,10 +962,12 @@ export const ReportExportTab: React.FC<Props> = ({
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
             <table className="w-full text-left text-[11px] border-collapse font-mono">
               <thead>
-                <tr className="bg-slate-100 text-slate-800 font-sans font-bold border-b border-slate-200">
+                <tr className="bg-slate-100 text-slate-800 font-sans font-bold border-b border-slate-200 whitespace-nowrap">
                   <th className="p-2">Baz ID</th>
                   <th className="p-2">Güzergah</th>
                   <th className="p-2 text-right">Uzunluk (m)</th>
+                  <th className="p-2 text-center">% Fixed</th>
+                  <th className="p-2 text-center">Atmosfer / Gelgit</th>
                   <th className="p-2 text-right">&Delta;X (m)</th>
                   <th className="p-2 text-right">&Delta;Y (m)</th>
                   <th className="p-2 text-right">&Delta;Z (m)</th>
@@ -790,12 +979,26 @@ export const ReportExportTab: React.FC<Props> = ({
                   <th className="p-2 text-right">Baarda w</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200">
+              <tbody className="divide-y divide-slate-200 tabular-nums">
                 {adjustmentResult.baselines.map((b) => (
                   <tr key={b.id} className={b.isOutlier ? 'bg-rose-50' : 'hover:bg-slate-50'}>
                     <td className="p-2 font-sans font-bold text-slate-900">{b.id}</td>
-                    <td className="p-2 font-sans text-slate-700">{b.fromId} &rarr; {b.toId}</td>
+                    <td className="p-2 font-sans text-slate-700 whitespace-nowrap">{b.fromId} &rarr; {b.toId}</td>
                     <td className="p-2 text-right">{b.length.toFixed(3)}</td>
+                    <td className="p-2 text-center font-bold">
+                      {b.fixedAmbiguityPct !== undefined ? (
+                        <span className={b.lowAmbiguityDownweighted ? 'text-amber-800' : 'text-emerald-800'}>
+                          %{b.fixedAmbiguityPct.toFixed(0)}
+                          {b.lowAmbiguityDownweighted ? ' ▲' : ''}
+                        </span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="p-2 text-center font-sans text-[10px] whitespace-nowrap">
+                      {b.zwdEstimatedMm !== undefined ? `ΔZWD ${b.zwdEstimatedMm.toFixed(1)}mm` : 'Saastamoinen'}
+                      {b.tideCorrectionApplied ? ' • Gelgit ●' : ''}
+                    </td>
                     <td className="p-2 text-right">{b.dX.toFixed(4)}</td>
                     <td className="p-2 text-right">{b.dY.toFixed(4)}</td>
                     <td className="p-2 text-right">{b.dZ.toFixed(4)}</td>
