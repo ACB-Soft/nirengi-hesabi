@@ -347,12 +347,18 @@ export const StationsAntennaTab: React.FC<Props> = ({
    * Generalized RINEX File Upload (High-Performance Chunk Streaming & OPFS)
    */
   const processRinexFiles = async (files: FileList | File[], forcedType?: 'GROUND' | 'CORS') => {
+    const selectedFiles = Array.from(files);
+    if (selectedFiles.length === 0) return;
+
     let importedCount = 0;
     let skippedCount = 0;
+    let navSkippedCount = 0;
+    const importedNames: string[] = [];
+    const workingStations: Record<string, Station> = { ...stations };
     const validRinexRegex = /\.(obs|rnx|crx|nav|\d{2}[ogn]|[ogn])$/i;
 
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
+    for (let i = 0; i < selectedFiles.length; i++) {
+      const file = selectedFiles[i];
       const nameLower = file.name.toLowerCase();
 
       if (!validRinexRegex.test(nameLower)) {
@@ -363,11 +369,16 @@ export const StationsAntennaTab: React.FC<Props> = ({
       try {
         const summary = await parseRinexFile(file, dom);
         if (summary) {
+          if (summary.metadata.fileType === 'NAVIGATION') {
+            navSkippedCount++;
+            continue;
+          }
+
           importedCount++;
           // Save to local OPFS in background without blocking
           saveRinexFileToOpfs(file).catch(() => {});
 
-          const existingStn = Object.values(stations).find(
+          const existingStn = Object.values(workingStations).find(
             (s) => s.name.toUpperCase() === summary.metadata.markerName.toUpperCase()
           );
 
@@ -377,46 +388,64 @@ export const StationsAntennaTab: React.FC<Props> = ({
             existingStation: existingStn,
           });
 
+          workingStations[finalStation.id] = finalStation;
           onAddStation(finalStation);
+          importedNames.push(finalStation.name);
 
-          const matched = matchAntennaInNoaaCatalog(finalStation.antenna?.model || '');
-
-          setUploadFeedback(
-            `RINEX verisi (${file.name}) aktarıldı: "${finalStation.name}" [${(forcedType || summary.detectedPointType) === 'CORS' ? 'TUSAGA Sabit' : 'Dengelenecek Ara Nokta'}] eklendi. ${
-              matched
-                ? `[Anten: ${matched.displayName}]`
-                : `[Anten: ${finalStation.antenna?.model || '-'}]`
-            }`
-          );
+          if (selectedFiles.length === 1) {
+            const matched = matchAntennaInNoaaCatalog(finalStation.antenna?.model || '');
+            setUploadFeedback(
+              `RINEX verisi (${file.name}) aktarıldı: "${finalStation.name}" [${(forcedType || summary.detectedPointType) === 'CORS' ? 'TUSAGA Sabit' : 'Dengelenecek Ara Nokta'}] eklendi. ${
+                matched
+                  ? `[Anten: ${matched.displayName}]`
+                  : `[Anten: ${finalStation.antenna?.model || '-'}]`
+              }`
+            );
+          }
         }
       } catch (err) {
         console.error('RINEX parsing error for:', file.name, err);
       }
     }
 
-    if (skippedCount > 0 && importedCount === 0) {
-      setUploadFeedback(`Yalnızca sonu .o, .g, .n veya .obs olan RINEX dosyaları kabul edilmektedir.`);
+    if (importedNames.length > 1) {
+      setUploadFeedback(
+        `${importedCount} adet RINEX verisi başarıyla aktarıldı: ${importedNames.join(', ')}${
+          navSkippedCount > 0 ? ` (${navSkippedCount} navigasyon dosyası atlandı)` : ''
+        }.`
+      );
+    } else if (importedNames.length === 1 && selectedFiles.length > 1) {
+      setUploadFeedback(
+        `RINEX verisi aktarıldı: ${importedNames[0]}${
+          navSkippedCount > 0 ? ` (${navSkippedCount} navigasyon dosyası atlandı)` : ''
+        }${skippedCount > 0 ? ` (${skippedCount} geçersiz dosya atlandı)` : ''}.`
+      );
+    } else if (skippedCount > 0 && importedCount === 0) {
+      setUploadFeedback(`Yalnızca sonu .o, .rnx, .crx veya .obs olan RINEX gözlem dosyaları istasyon olarak aktarılır.`);
     }
   };
 
   const handleRoverUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      processRinexFiles(e.target.files, 'GROUND');
+      const files = Array.from(e.target.files);
       e.target.value = '';
+      void processRinexFiles(files, 'GROUND');
     }
   };
 
   const handleTusagaUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      processRinexFiles(e.target.files, 'CORS');
+      const files = Array.from(e.target.files);
       e.target.value = '';
+      void processRinexFiles(files, 'CORS');
     }
   };
 
   const handleGeneralUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      processRinexFiles(e.target.files);
+      const files = Array.from(e.target.files);
       e.target.value = '';
+      void processRinexFiles(files);
     }
   };
 
@@ -424,12 +453,13 @@ export const StationsAntennaTab: React.FC<Props> = ({
    * Process and save uploaded ATX files to permanent custom catalog and update affected stations
    */
   const processAtxFiles = async (files: FileList | File[], targetStationId?: string) => {
-    if (!files || files.length === 0) return;
+    const selectedFiles = Array.from(files);
+    if (selectedFiles.length === 0) return;
 
     const allParsed: NoaaAntennaCalibration[] = [];
 
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
+    for (let i = 0; i < selectedFiles.length; i++) {
+      const file = selectedFiles[i];
       try {
         let text = '';
         if (file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip')) {
@@ -580,15 +610,17 @@ export const StationsAntennaTab: React.FC<Props> = ({
 
   const handleBatchAtxUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      processAtxFiles(e.target.files);
+      const files = Array.from(e.target.files);
       e.target.value = '';
+      void processAtxFiles(files);
     }
   };
 
   const handleSingleAtxUpload = (stationId: string, e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      processAtxFiles(e.target.files, stationId);
+      const files = Array.from(e.target.files);
       e.target.value = '';
+      void processAtxFiles(files, stationId);
     }
   };
 
