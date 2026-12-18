@@ -20,6 +20,8 @@ import {
   signArchiveManifest,
   verifyArchiveManifest,
   ArchiveVerificationResult,
+  normalizeArchivePath,
+  isArchiveIgnoredFile,
 } from './backupIntegrity';
 import {
   loadRinexFileFromOpfs,
@@ -137,12 +139,14 @@ function generateProjectSummaryText(project: SavedProject): string {
   text += 'Nokta No | Tür   | Sağa Değer (Y)  | Yukarı Değer (X) | Elips. Kot (h) | Sabit | Alet Yük.(m)\n';
   text += '---------|-------|-----------------|------------------|----------------|-------|-------------\n';
   for (const st of Object.values(stations)) {
-    const isFixedStr = st.isFixed?.x ? 'SABİT' : 'SERBEST';
+    const isFixedStr = (st.isFixed?.x ? 'SABİT' : 'SERBEST').padEnd(5, ' ');
     const projY = (st.adjustedProjY || st.projY || 0).toFixed(3).padStart(15, ' ');
     const projX = (st.adjustedProjX || st.projX || 0).toFixed(3).padStart(16, ' ');
     const h = (st.adjustedH || st.groundH || st.h || 0).toFixed(3).padStart(14, ' ');
     const hType = (st.antenna?.measuredHeight || 0).toFixed(3).padStart(11, ' ');
-    text += `${st.name.padEnd(8, ' ')} | ${st.type.padEnd(5, ' ')} | ${projY} | ${projX} | ${h} | ${isFixedStr.padEnd(5, ' ')} | ${hType}\n`;
+    const stName = String(st.name || 'NOKTA').padEnd(8, ' ');
+    const stType = String(st.type || 'GNSS').padEnd(5, ' ');
+    text += `${stName} | ${stType} | ${projY} | ${projX} | ${h} | ${isFixedStr} | ${hType}\n`;
   }
   text += '\n';
 
@@ -153,9 +157,11 @@ function generateProjectSummaryText(project: SavedProject): string {
   text += 'Baz (Kimden -> Kime)     | Uzunluk (m) | Çözüm | Ratio  | RMS (m) | Vx (mm) | Vy (mm) | Vz (mm)\n';
   text += '-------------------------|-------------|-------|--------|---------|---------|---------|--------\n';
   for (const b of baselines) {
-    const nameStr = `${b.fromId} -> ${b.toId}`.padEnd(23, ' ');
-    const lenStr = b.length.toFixed(3).padStart(11, ' ');
-    const solStr = b.solutionType.padEnd(5, ' ');
+    const from = b.fromId || '?';
+    const to = b.toId || '?';
+    const nameStr = `${from} -> ${to}`.padEnd(23, ' ');
+    const lenStr = (b.length || 0).toFixed(3).padStart(11, ' ');
+    const solStr = String(b.solutionType || 'FIXED').padEnd(5, ' ');
     const ratioStr = (b.ratio || 0).toFixed(1).padStart(6, ' ');
     const rmsStr = (b.rms || 0).toFixed(4).padStart(7, ' ');
     const vx = (b.vX || 0).toFixed(1).padStart(7, ' ');
@@ -589,25 +595,51 @@ export async function importSecureProjectZipArchive(
   const zip = new JSZip();
   const loadedZip = await zip.loadAsync(zipFile);
 
-  // Read all files from ZIP into memory map
-  const actualFiles = new Map<string, Uint8Array>();
+  // Read all non-ignored files from ZIP into raw map
+  const rawFiles = new Map<string, Uint8Array>();
   const fileEntries = Object.keys(loadedZip.files);
   let readCount = 0;
 
   for (const relativePath of fileEntries) {
     const entry = loadedZip.files[relativePath];
     if (entry.dir) continue;
+    const norm = normalizeArchivePath(relativePath);
+    if (isArchiveIgnoredFile(norm)) continue;
 
     readCount++;
     onProgress?.({
       percent: 10 + Math.round((readCount / Math.max(1, fileEntries.length)) * 30),
       stage: 'READING',
-      currentFile: relativePath,
-      message: `Dosya okunuyor: ${relativePath}`,
+      currentFile: norm,
+      message: `Dosya okunuyor: ${norm}`,
     });
 
     const fileData = await entry.async('uint8array');
-    actualFiles.set(relativePath, fileData);
+    rawFiles.set(norm, fileData);
+  }
+
+  // Handle optional enclosing root directory (e.g. if extracted and re-compressed with a parent folder)
+  let actualFiles = rawFiles;
+  if (!actualFiles.has('archive_manifest.json')) {
+    for (const path of actualFiles.keys()) {
+      if (path.endsWith('/archive_manifest.json') || (path.endsWith('archive_manifest.json') && path !== 'archive_manifest.json')) {
+        const prefix = path.slice(0, path.length - 'archive_manifest.json'.length);
+        const strippedFiles = new Map<string, Uint8Array>();
+        let allMatch = true;
+        for (const [p, bytes] of actualFiles.entries()) {
+          if (p.startsWith(prefix)) {
+            strippedFiles.set(p.slice(prefix.length), bytes);
+          } else {
+            allMatch = false;
+            break;
+          }
+        }
+        if (allMatch && strippedFiles.has('archive_manifest.json')) {
+          actualFiles = strippedFiles;
+        }
+        break;
+      }
+    }
   }
 
   // 1. Look for archive_manifest.json
@@ -668,7 +700,9 @@ export async function importSecureProjectZipArchive(
 
   // Also verify internal JSON HMAC if present
   const jsonIntegrity = verifyBackupIntegrity(parsedProject);
-  if (jsonIntegrity.hasSignature && !jsonIntegrity.isValid) {
+  // If the signed archive manifest already verified the SHA-256 hash of proje_verileri.json byte-for-byte,
+  // we know the file is authentic even if internal JSON serialization had legacy undefined field handling.
+  if (jsonIntegrity.hasSignature && !jsonIntegrity.isValid && !verification.isValid) {
     throw new Error('Proje veri dosyasının (JSON) iç HMAC bütünlüğü bozulmuş.');
   }
 

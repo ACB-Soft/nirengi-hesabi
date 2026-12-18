@@ -147,21 +147,58 @@ export function hmacSha256(message: string, key = SECRET_HMAC_KEY): string {
 }
 
 /**
+/**
+ * Normalizes an archive file path across Windows and Unix conventions,
+ * removing leading slashes and relative path indicators.
+ */
+export function normalizeArchivePath(p: string): string {
+  if (!p) return '';
+  return p.replace(/\\/g, '/').replace(/^\.?\/+/, '').trim();
+}
+
+/**
+ * Checks whether an entry is an OS-generated artifact, directory indicator,
+ * or temporary junk file that should not be counted as unauthorized data.
+ */
+export function isArchiveIgnoredFile(p: string): boolean {
+  const clean = normalizeArchivePath(p).toLowerCase();
+  const base = clean.split('/').pop() || '';
+  return (
+    clean.length === 0 ||
+    clean.endsWith('/') ||
+    clean.startsWith('__macosx/') ||
+    clean.includes('/__macosx/') ||
+    base === '.ds_store' ||
+    base === 'thumbs.db' ||
+    base === 'desktop.ini' ||
+    base.startsWith('._')
+  );
+}
+
+/**
  * Normalizes an object recursively by sorting all dictionary keys
- * (ignoring signature, integrity, and checksum fields) so that
- * the resulting JSON string is deterministic.
+ * (ignoring signature, integrity, and checksum fields, and filtering out undefined properties)
+ * so that the resulting JSON string is deterministic and matches JSON.stringify output.
  */
 export function canonicalizeJSON(obj: any): string {
+  if (obj === undefined) {
+    return 'null';
+  }
   if (obj === null || typeof obj !== 'object') {
     return JSON.stringify(obj);
   }
 
+  // Handle Date or objects with custom toJSON method
+  if (typeof obj.toJSON === 'function') {
+    return canonicalizeJSON(obj.toJSON());
+  }
+
   if (Array.isArray(obj)) {
-    return '[' + obj.map((item) => canonicalizeJSON(item)).join(',') + ']';
+    return '[' + obj.map((item) => (item === undefined ? 'null' : canonicalizeJSON(item))).join(',') + ']';
   }
 
   const keys = Object.keys(obj)
-    .filter((k) => k !== 'signature' && k !== 'integrity' && k !== 'checksum' && k !== 'hmac')
+    .filter((k) => obj[k] !== undefined && k !== 'signature' && k !== 'integrity' && k !== 'checksum' && k !== 'hmac')
     .sort();
 
   const parts = keys.map((k) => `${JSON.stringify(k)}:${canonicalizeJSON(obj[k])}`);
@@ -179,16 +216,18 @@ export function signBackupData<T extends Record<string, any>>(data: T): T & {
     verifiedFieldCount: number;
   };
 } {
-  const canonical = canonicalizeJSON(data);
+  // Deep clone to strip undefined fields so in-memory object strictly matches JSON-serialized payload
+  const cleanData: T = JSON.parse(JSON.stringify(data));
+  const canonical = canonicalizeJSON(cleanData);
   const signature = hmacSha256(canonical);
 
   return {
-    ...data,
+    ...cleanData,
     signature,
     integrity: {
       algorithm: 'HMAC-SHA256',
       signedAt: new Date().toISOString(),
-      verifiedFieldCount: Object.keys(data).length,
+      verifiedFieldCount: Object.keys(cleanData).length,
     },
   };
 }
@@ -221,7 +260,9 @@ export function verifyBackupIntegrity(data: any): VerificationResult {
     };
   }
 
-  const canonical = canonicalizeJSON(data);
+  // Clean undefined keys before canonicalizing to match original signature computation
+  const cleanData = JSON.parse(JSON.stringify(data));
+  const canonical = canonicalizeJSON(cleanData);
   const expectedSignature = hmacSha256(canonical);
 
   if (existingSignature.toLowerCase().trim() === expectedSignature.toLowerCase().trim()) {
@@ -275,16 +316,17 @@ export interface ArchiveManifest {
  * Signs an archive manifest containing all files and their SHA-256 hashes
  */
 export function signArchiveManifest(manifest: Omit<ArchiveManifest, 'signature' | 'integrity'>): ArchiveManifest {
-  const canonical = canonicalizeJSON(manifest);
+  const cleanManifest = JSON.parse(JSON.stringify(manifest));
+  const canonical = canonicalizeJSON(cleanManifest);
   const signature = hmacSha256(canonical);
 
   return {
-    ...manifest,
+    ...cleanManifest,
     signature,
     integrity: {
       algorithm: 'HMAC-SHA256',
       signedAt: new Date().toISOString(),
-      totalFiles: manifest.files.length,
+      totalFiles: cleanManifest.files.length,
     },
   };
 }
@@ -333,7 +375,8 @@ export function verifyArchiveManifest(
   }
 
   // 1. Verify manifest HMAC signature
-  const canonical = canonicalizeJSON(manifest);
+  const cleanManifest = JSON.parse(JSON.stringify(manifest));
+  const canonical = canonicalizeJSON(cleanManifest);
   const expectedSignature = hmacSha256(canonical);
 
   if (existingSignature.toLowerCase().trim() !== expectedSignature.toLowerCase().trim()) {
@@ -348,32 +391,42 @@ export function verifyArchiveManifest(
     };
   }
 
-  // 2. Verify all files recorded in manifest
+  // 2. Normalize actual files map (ignoring OS metadata artifacts and directories)
+  const normalizedActualFiles = new Map<string, Uint8Array>();
+  actualFiles.forEach((bytes, rawPath) => {
+    const norm = normalizeArchivePath(rawPath);
+    if (!isArchiveIgnoredFile(norm)) {
+      normalizedActualFiles.set(norm, bytes);
+    }
+  });
+
+  // 3. Verify all files recorded in manifest
   const tamperedFiles: string[] = [];
   const missingFiles: string[] = [];
   const manifestPaths = new Set<string>();
 
-  for (const item of manifest.files) {
-    manifestPaths.add(item.path);
-    const content = actualFiles.get(item.path);
+  for (const item of manifest.files || []) {
+    const normPath = normalizeArchivePath(item.path);
+    manifestPaths.add(normPath);
+    const content = normalizedActualFiles.get(normPath);
 
     if (!content) {
-      missingFiles.push(item.path);
+      missingFiles.push(normPath);
       continue;
     }
 
     // Verify SHA-256 hash of actual file content
     const actualHash = sha256Hex(content);
     if (actualHash.toLowerCase() !== item.sha256.toLowerCase()) {
-      tamperedFiles.push(item.path);
+      tamperedFiles.push(normPath);
     }
   }
 
-  // 3. Check for unauthorized injected extra files (excluding archive_manifest.json itself)
+  // 4. Check for unauthorized injected extra files (excluding archive_manifest.json and OS artifacts)
   const extraFiles: string[] = [];
-  actualFiles.forEach((_, path) => {
-    if (path !== 'archive_manifest.json' && !manifestPaths.has(path)) {
-      extraFiles.push(path);
+  normalizedActualFiles.forEach((_, normPath) => {
+    if (normPath !== 'archive_manifest.json' && !manifestPaths.has(normPath)) {
+      extraFiles.push(normPath);
     }
   });
 
@@ -395,7 +448,7 @@ export function verifyArchiveManifest(
     missingFiles,
     extraFiles,
     signedAt: manifest.integrity?.signedAt,
-    totalFilesVerified: manifest.files.length,
+    totalFilesVerified: manifest.files?.length || 0,
     message,
   };
 }
