@@ -6,7 +6,7 @@
  * Conforming to Topcon Tools, Leica Infinity & Trimble Business Center (TBC) architecture.
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   JobConfig,
   Station,
@@ -36,7 +36,11 @@ import {
   saveRinexFileToOpfs,
   loadRinexFileFromOpfs,
   saveAtxFileToOpfs,
+  loadAtxFileFromOpfs,
   loadSp3FileFromOpfs,
+  listRinexFilesInOpfs,
+  listSp3FilesInOpfs,
+  listAtxFilesInOpfs,
 } from './utils/opfsStorage';
 import {
   getUncalibratedStations,
@@ -66,6 +70,10 @@ import {
   saveProjectToStorage,
   updateProjectNameInStorage,
   deleteProjectFromStorage,
+  saveActiveSession,
+  getActiveSession,
+  clearActiveSession,
+  ActiveSessionData,
 } from './utils/projectStorage';
 
 import {
@@ -104,30 +112,46 @@ const WORKFLOW_STEPS: { id: TabKey; title: string; subtitle: string }[] = [
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabKey>('home');
+  const initialSession = useMemo(() => getActiveSession(), []);
+
+  const [activeTab, setActiveTab] = useState<TabKey>(() => {
+    if (initialSession?.activeTab && WORKFLOW_STEPS.some((s) => s.id === initialSession.activeTab)) {
+      return initialSession.activeTab as TabKey;
+    }
+    if (initialSession && Object.keys(initialSession.stations || {}).length > 0) {
+      return 'stations';
+    }
+    return 'home';
+  });
 
   // Saved Projects & Persistence
   const [savedProjects, setSavedProjects] = useState<SavedProject[]>(() => getSavedProjects());
-  const [currentProjectId, setCurrentProjectId] = useState<string>('project-' + Date.now());
+  const [currentProjectId, setCurrentProjectId] = useState<string>(
+    () => initialSession?.projectId || ('project-' + Date.now())
+  );
 
   // Job Configurations
-  const [config, setConfig] = useState<JobConfig>(DEFAULT_CONFIG);
+  const [config, setConfig] = useState<JobConfig>(() => initialSession?.config || DEFAULT_CONFIG);
 
-  // Network Elements (Empty initial state)
-  const [stations, setStations] = useState<Record<string, Station>>({});
-  const [baselines, setBaselines] = useState<BaselineVector[]>([]);
+  // Network Elements
+  const [stations, setStations] = useState<Record<string, Station>>(() => initialSession?.stations || {});
+  const [baselines, setBaselines] = useState<BaselineVector[]>(() => initialSession?.baselines || []);
 
   // Analysis Results
-  const [loopClosures, setLoopClosures] = useState<LoopClosure[]>([]);
-  const [adjustmentResult, setAdjustmentResult] = useState<AdjustmentResult | null>(null);
+  const [loopClosures, setLoopClosures] = useState<LoopClosure[]>(() => initialSession?.loopClosures || []);
+  const [adjustmentResult, setAdjustmentResult] = useState<AdjustmentResult | null>(
+    () => initialSession?.adjustmentResult || null
+  );
 
   // Native GNSS Worker Engine, SP3, Broadcast Ephemeris & Archive Assets
   const [ephemerisMap, setEphemerisMap] = useState<Record<string, BroadcastEphemeris[]>>({});
-  const [loadedNavFiles, setLoadedNavFiles] = useState<string[]>([]);
-  const [navFileRefs, setNavFileRefs] = useState<ProjectNavFileRef[]>([]);
+  const [loadedNavFiles, setLoadedNavFiles] = useState<string[]>(
+    () => (initialSession?.navFiles || []).map((r: ProjectNavFileRef) => r.fileName)
+  );
+  const [navFileRefs, setNavFileRefs] = useState<ProjectNavFileRef[]>(() => initialSession?.navFiles || []);
   const [sp3Orbit, setSp3Orbit] = useState<Sp3OrbitData | null>(null);
-  const [loadedSp3File, setLoadedSp3File] = useState<IgsSp3File | null>(null);
-  const [uploadedAtxFiles, setUploadedAtxFiles] = useState<string[]>([]);
+  const [loadedSp3File, setLoadedSp3File] = useState<IgsSp3File | null>(() => initialSession?.loadedSp3File || null);
+  const [uploadedAtxFiles, setUploadedAtxFiles] = useState<string[]>(() => initialSession?.uploadedAtxFiles || []);
   const [ionoParams, setIonoParams] = useState<IonoParameters | undefined>(undefined);
   const [isWorkerProcessing, setIsWorkerProcessing] = useState<boolean>(false);
   const [workerProgress, setWorkerProgress] = useState<WorkerProgressMessage | null>(null);
@@ -269,6 +293,7 @@ export default function App() {
     setBaselines([]);
     setLoopClosures([]);
     setAdjustmentResult(null);
+    clearActiveSession();
     showToast('Tüm noktalar ve bazlar temizlendi.');
   };
 
@@ -611,55 +636,183 @@ export default function App() {
     setLoadedSp3File(null);
     setUploadedAtxFiles([]);
     setIonoParams(undefined);
+    clearActiveSession();
     setActiveTab('stations');
     showToast('Yeni proje başlatıldı. Lütfen nokta ve baz verilerini giriniz.');
   };
 
   const rehydrateAssetsFromOpfs = useCallback(async (project: SavedProject) => {
+    // 1. Rehydrate Navigation Ephemerides (.g, .n, .nav)
     const refs = project.data?.navFiles || [];
-    if (refs.length > 0) {
-      let mergedNav: Record<string, BroadcastEphemeris[]> = {};
-      let restoredIono: IonoParameters | undefined;
-      for (const ref of refs) {
-        const f = await loadRinexFileFromOpfs(ref.fileName);
-        if (f) {
-          try {
-            const detailed = parseRinexNavDetailed(await f.text());
-            if (Object.keys(detailed.satellites).length > 0) {
-              mergedNav = mergeEphemerisMaps(mergedNav, detailed.satellites);
-            }
-            if (detailed.iono?.alpha && detailed.iono?.beta) {
-              restoredIono = detailed.iono;
-            }
-          } catch {
-            // Non-fatal
-          }
-        }
-      }
-      if (Object.keys(mergedNav).length > 0) {
-        setEphemerisMap(mergedNav);
-        if (restoredIono) setIonoParams(restoredIono);
-      }
-    }
+    let mergedNav: Record<string, BroadcastEphemeris[]> = {};
+    let restoredIono: IonoParameters | undefined;
+    const loadedNavNames: string[] = [];
 
-    const sp3Meta = project.data?.loadedSp3File;
-    if (sp3Meta?.fileName) {
-      const sp3File =
-        (await loadSp3FileFromOpfs(sp3Meta.fileName)) ||
-        (await loadSp3FileFromOpfs(sp3Meta.fileName.replace(/\.gz$/i, '')));
-      if (sp3File) {
+    for (const ref of refs) {
+      const f = await loadRinexFileFromOpfs(ref.fileName);
+      if (f) {
         try {
-          const parsedSp3 = parseFullSp3File(await sp3File.text(), sp3File.name);
-          if (parsedSp3) {
-            setSp3Orbit(parsedSp3);
-            setLoadedSp3File(parsedSp3.summary);
+          const detailed = parseRinexNavDetailed(await f.text());
+          if (Object.keys(detailed.satellites).length > 0) {
+            mergedNav = mergeEphemerisMaps(mergedNav, detailed.satellites);
+            loadedNavNames.push(ref.fileName);
+          }
+          if (detailed.iono?.alpha && detailed.iono?.beta) {
+            restoredIono = detailed.iono;
           }
         } catch {
           // Non-fatal
         }
       }
     }
+
+    // Fallback: discover any stored navigation files in storage if none were in project refs
+    if (loadedNavNames.length === 0) {
+      try {
+        const storedList = await listRinexFilesInOpfs();
+        for (const stored of storedList) {
+          if (/\.(nav|\d{2}[gnpl]|[gnpl])$/i.test(stored.name)) {
+            const f = await loadRinexFileFromOpfs(stored.name);
+            if (f) {
+              const detailed = parseRinexNavDetailed(await f.text());
+              if (Object.keys(detailed.satellites).length > 0) {
+                mergedNav = mergeEphemerisMaps(mergedNav, detailed.satellites);
+                loadedNavNames.push(stored.name);
+              }
+              if (detailed.iono?.alpha && detailed.iono?.beta) {
+                restoredIono = detailed.iono;
+              }
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Navigation rehydration fallback check:', err);
+      }
+    }
+
+    if (Object.keys(mergedNav).length > 0) {
+      setEphemerisMap((prev) => mergeEphemerisMaps(prev, mergedNav));
+      if (restoredIono) setIonoParams(restoredIono);
+      setLoadedNavFiles((prev) => Array.from(new Set([...prev, ...loadedNavNames])));
+    }
+
+    // 2. Rehydrate IGS Precise Orbit (.SP3)
+    const sp3CandidateNames: string[] = [];
+    const sp3Meta = project.data?.loadedSp3File;
+    if (sp3Meta?.fileName) {
+      sp3CandidateNames.push(sp3Meta.fileName);
+      sp3CandidateNames.push(sp3Meta.fileName.replace(/\.gz$/i, ''));
+    }
+    try {
+      const storedSp3List = await listSp3FilesInOpfs();
+      for (const s of storedSp3List) {
+        if (!sp3CandidateNames.includes(s)) {
+          sp3CandidateNames.push(s);
+        }
+      }
+    } catch {
+      // Ignore
+    }
+
+    for (const name of sp3CandidateNames) {
+      const sp3File = await loadSp3FileFromOpfs(name);
+      if (sp3File) {
+        try {
+          const parsedSp3 = parseFullSp3File(await sp3File.text(), sp3File.name);
+          if (parsedSp3) {
+            setSp3Orbit(parsedSp3);
+            setLoadedSp3File(parsedSp3.summary);
+            break;
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
+    // 3. Rehydrate custom ATX antenna calibrations if any
+    try {
+      const storedAtx = await listAtxFilesInOpfs();
+      if (storedAtx.length > 0) {
+        for (const atxName of storedAtx) {
+          const atxFile = await loadAtxFileFromOpfs(atxName);
+          if (atxFile) {
+            const parsed = parseAntexContent(await atxFile.text());
+            if (parsed.length > 0) {
+              saveMultipleCustomAntennas(parsed);
+            }
+          }
+        }
+        setUploadedAtxFiles((prev) => Array.from(new Set([...prev, ...storedAtx])));
+      }
+    } catch {
+      // Non-fatal
+    }
   }, []);
+
+  // Startup effect: automatically rehydrate binary assets (.SP3, .g/.n nav, .atx) from storage
+  useEffect(() => {
+    const session = getActiveSession();
+    const projToRehydrate: SavedProject = {
+      id: session?.projectId || currentProjectId,
+      name: session?.config?.projectName || config.projectName,
+      updatedAt: session?.savedAt || new Date().toISOString(),
+      stationCount: Object.keys(session?.stations || stations).length,
+      baselineCount: (session?.baselines || baselines).length,
+      data: {
+        config: session?.config || config,
+        stations: session?.stations || stations,
+        baselines: session?.baselines || baselines,
+        loopClosures: session?.loopClosures || loopClosures,
+        adjustmentResult: session?.adjustmentResult || adjustmentResult,
+        navFiles: session?.navFiles || navFileRefs,
+        loadedSp3File: session?.loadedSp3File || loadedSp3File,
+        uploadedAtxFiles: session?.uploadedAtxFiles || uploadedAtxFiles,
+      },
+    };
+    void rehydrateAssetsFromOpfs(projToRehydrate);
+  }, [rehydrateAssetsFromOpfs]);
+
+  // Work-in-progress auto-save effect: preserves active session across browser close/reload
+  useEffect(() => {
+    const hasData =
+      Object.keys(stations).length > 0 ||
+      navFileRefs.length > 0 ||
+      !!loadedSp3File ||
+      baselines.length > 0;
+
+    if (!hasData) return;
+
+    const timer = setTimeout(() => {
+      const sessionData: ActiveSessionData = {
+        projectId: currentProjectId,
+        activeTab,
+        savedAt: new Date().toISOString(),
+        config,
+        stations,
+        baselines,
+        loopClosures,
+        adjustmentResult,
+        navFiles: navFileRefs,
+        loadedSp3File,
+        uploadedAtxFiles,
+      };
+      saveActiveSession(sessionData);
+    }, 400);
+
+    return () => clearTimeout(timer);
+  }, [
+    currentProjectId,
+    activeTab,
+    config,
+    stations,
+    baselines,
+    loopClosures,
+    adjustmentResult,
+    navFileRefs,
+    loadedSp3File,
+    uploadedAtxFiles,
+  ]);
 
   const handleOpenProject = (project: SavedProject, skipOpfsAssetHydration = false) => {
     setCurrentProjectId(project.id);
@@ -684,6 +837,25 @@ export default function App() {
       setLoadedNavFiles(savedRefs.map((r) => r.fileName));
       setLoadedSp3File(project.data.loadedSp3File || null);
       setUploadedAtxFiles(project.data.uploadedAtxFiles || []);
+
+      const sessionToSave: ActiveSessionData = {
+        projectId: project.id,
+        activeTab:
+          project.data?.adjustmentResult || project.data?.unconstrainedResult
+            ? 'free_adjustment'
+            : 'stations',
+        savedAt: new Date().toISOString(),
+        config: project.data?.config || DEFAULT_CONFIG,
+        stations: project.data?.stations || {},
+        baselines: project.data?.baselines || [],
+        loopClosures: project.data?.loopClosures || [],
+        adjustmentResult: project.data?.adjustmentResult || project.data?.unconstrainedResult || null,
+        navFiles: savedRefs,
+        loadedSp3File: project.data?.loadedSp3File || null,
+        uploadedAtxFiles: project.data?.uploadedAtxFiles || [],
+      };
+      saveActiveSession(sessionToSave);
+
       if (!skipOpfsAssetHydration) {
         setEphemerisMap({});
         setSp3Orbit(null);

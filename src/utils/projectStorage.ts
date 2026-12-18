@@ -42,6 +42,53 @@ export interface SavedProject {
   };
 }
 
+export interface ActiveSessionData {
+  projectId: string;
+  activeTab?: string;
+  savedAt: string;
+  config: JobConfig;
+  stations: Record<string, Station>;
+  baselines: BaselineVector[];
+  loopClosures: LoopClosure[];
+  adjustmentResult: AdjustmentResult | null;
+  navFiles: ProjectNavFileRef[];
+  loadedSp3File: IgsSp3File | null;
+  uploadedAtxFiles: string[];
+}
+
+export const ACTIVE_SESSION_STORAGE_KEY = 'bsr_gnss_active_session_v1';
+
+export function saveActiveSession(session: ActiveSessionData): void {
+  try {
+    localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch (err) {
+    console.warn('Aktif oturum kaydedilirken hata:', err);
+  }
+}
+
+export function getActiveSession(): ActiveSessionData | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.stations) {
+      return parsed as ActiveSessionData;
+    }
+    return null;
+  } catch (err) {
+    console.warn('Aktif oturum okunurken hata:', err);
+    return null;
+  }
+}
+
+export function clearActiveSession(): void {
+  try {
+    localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+  } catch (err) {
+    console.warn('Aktif oturum silinirken hata:', err);
+  }
+}
+
 const STORAGE_KEY = 'bsr_gnss_nirengi_projects_v1';
 
 export function getSavedProjects(): SavedProject[] {
