@@ -1,0 +1,59 @@
+================================================================================
+       TUREF / ITRF96 GNSS 3D AĞ DENGELEME VE HESAP RAPORU
+  (3D Jeodezik Ağ Dengeleme Standartlarında Üretilmiştir)
+================================================================================
+
+PROJE BİLGİLERİ:
+Proje Adı           : YALAKDERE
+Mühendis / Firma    : Harita Mühendisi
+Kontrol Eden        : Kontrol Mühendisi
+Koordinat Sistemi   : TUREF-TM30 (DOM: 30 Derece)
+Referans Elipsoidi  : GRS80 (a=6378137.0 m, 1/f=298.257222101)
+Dengeleme Modu      : İz Minimizasyonlu 3D Serbest Ağ Dengelemesi (N+)
+Hesaplama Tarihi    : 18.12.2026 11:05:44
+
+HESAPLAMA STANDARTLARI VE MODELLER:
+Yörünge Kaynağı     : IGS .SP3 (Hassas Yörünge)
+Troposfer Modeli    : Saastamoinen (≤15 km) / WET-GMF ΔZWD (>15 km) (Eşik: 15 km)
+Katı Yer Gelgiti    : IERS Degree-2 Aktif
+Anten Kalibrasyonu  : IGS / NOAA ANTCAL + Özel ANTEX (.atx)
+Yükseklik Maskesi   : 10 Derece | Min. Oturum: 60 dk
+Gözlem Epoku        : 2026.8382
+Düşük Belirsizlik   : 4 baz (<%50) ağırlığı düşürüldü
+
+DENGELEME İSTATİSTİKLERİ:
+Birim Ölçü St. Hatası (sigma_0) : 0.8122
+Serbestlik Derecesi (DOF)       : 18
+Toplam Ölçü Sayısı (3*m)        : 30
+Toplam Bilinmeyen Sayısı (3*u)  : 12
+Kalıntı Kareler Toplamı [vPv]   : 11.875485
+Tasarım Matrisi A Boyutu        : 30 x 15 (86.7% Seyreklik)
+Normal Matris Kondisyon Sayısı  : 34.76
+Ortalama Serbestlik Katkısı (r̄) : 0.341
+Ki-Kare Testi (95% Güven)       : GEÇTİ (Model Uyumlu)
+Baarda w-testi Kaba Hatalar     : Kaba Hata Tespit Edilmedi
+
+--------------------------------------------------------------------------------
+DENGELENMİŞ KOORDİNATLAR VE %95 KONUMSAL BELİRSİZLİK (PU):
+Nokta       X(m)         Y(m)         Z(m)       TM-Y(m)      TM-X(m)     H_zemin(m)  H_ARP(m)    H_APC(m)  sE(mm)  sN(mm)  sU(mm)  PU_Y95  PU_D95   a(mm)   b(mm) Az(G)
+--------------------------------------------------------------------------------
+3552329    4215158.0016 2382214.9428 4138024.1227   455479.218  4508413.681     40.6361     42.4088     42.4884    65.0    85.2    80.4   239.8   181.3   208.5   159.1  200.0
+BILE       4229807.9691 2439855.7505 4090377.3898   498073.254  4445228.693    586.0767    586.1637    586.2447    17.4    21.5    22.5    71.0    59.5    52.6    42.6  199.2
+BRS1       4263427.5047 2372830.8194 4094297.2498   423216.902  4451060.181    215.6334    215.7204    215.8014    16.8    21.4    21.1    70.7    55.9    52.4    41.0  199.8
+IZMT       4189511.6581 2414034.6473 4146009.9302   495859.713  4518575.968    327.6633    327.7503    327.8313    16.8    21.3    21.2    70.5    56.1    52.2    41.1  199.7
+YLOV       4227712.4306 2368829.9211 4132970.8230   437609.331  4501856.642     66.0837     66.1707     66.2491    16.6    21.3    20.8    70.5    55.1    52.2    40.6  199.9
+
+--------------------------------------------------------------------------------
+BAZ VEKTÖRLERİ VE DÜZELTME KALINTILARI:
+BazID       Başlangıç->Bitiş     Uzunluk(m)    dX(m)       dY(m)       dZ(m)     %Fix    dZWD(mm)  vx(mm)   vy(mm)   vz(mm)  vMek(mm)  w-Test
+--------------------------------------------------------------------------------
+BASE_01    BILE->3552329            76205.76  -14649.841  -57640.661   47647.186       -          -   -126.2   -146.8   -453.2     492.8    2.15
+BASE_02    BRS1->3552329            65803.13  -48269.611    9384.328   43726.779       -          -    107.8   -204.5     94.4     249.7    1.45
+BASE_03    IZMT->3552329            41641.60   25646.568  -31819.874   -7985.712       -          -   -224.4    169.1    -95.2     296.7    1.60
+BASE_04    YLOV->3552329            19034.31  -12554.672   13384.840    5052.846       -          -    242.8    182.2    454.1     546.2    2.15
+BASE_05    BILE->BRS1               75086.48   33619.533  -67024.928    3919.856     47%      -10.3      2.3     -2.8      4.3       5.6    0.00
+BASE_06    BILE->IZMT               73385.98  -40296.314  -25821.107   55632.539     47%       15.2      2.9      4.1      0.9       5.1    0.00
+BASE_07    BILE->YLOV               82844.80   -2095.536  -71025.829   42593.436     47%        7.0     -2.4     -0.4     -2.7       3.6    0.00
+BASE_08    BRS1->IZMT               99174.13  -73915.843   41203.828   51712.682     44%       20.3     -3.1     -0.4     -1.5       3.5    0.49
+BASE_09    BRS1->YLOV               52794.12  -35715.075   -4000.898   38673.573     50%       17.2      0.5     -0.2      0.7       0.8    0.31
+BASE_10    IZMT->YLOV               60603.50   38200.772  -45204.727  -13039.108     50%       -2.3      0.7      0.5      0.3       0.9    0.24

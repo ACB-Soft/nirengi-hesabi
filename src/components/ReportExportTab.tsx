@@ -151,9 +151,17 @@ export const ReportExportTab: React.FC<Props> = ({
 
   const handleExportTxt = () => {
     if (!adjustmentResult) return;
+    const isPlaneHeight =
+      adjustmentResult.adjustmentModel === 'PLANE_PLUS_HEIGHT' &&
+      !!adjustmentResult.planeStats &&
+      !!adjustmentResult.heightStats;
+    const totalUnk = adjustmentResult.totalUnknowns;
+    const datumDefect = adjustmentResult.datumDefect ?? 3;
+    const indepUnk = adjustmentResult.independentUnknowns ?? Math.max(0, totalUnk - datumDefect);
+
     let reportTxt = `================================================================================\n`;
-    reportTxt += `       TUREF / ITRF96 GNSS 3D AĞ DENGELEME VE HESAP RAPORU\n`;
-    reportTxt += `  (3D Jeodezik Ağ Dengeleme Standartlarında Üretilmiştir)\n`;
+    reportTxt += `       TUREF / ITRF96 GNSS AĞ DENGELEME VE HESAP RAPORU\n`;
+    reportTxt += `  (Plane + Height · 2D Yatay + 1D Düşey İç Kısıtlı Serbest Ağ Standardı)\n`;
     reportTxt += `================================================================================\n\n`;
 
     reportTxt += `PROJE BİLGİLERİ:\n`;
@@ -162,7 +170,11 @@ export const ReportExportTab: React.FC<Props> = ({
     reportTxt += `Kontrol Eden        : ${config.checker || '-'}\n`;
     reportTxt += `Koordinat Sistemi   : ${config.crsSystem} (DOM: ${config.dom} Derece)\n`;
     reportTxt += `Referans Elipsoidi  : ${config.ellipsoid} (a=6378137.0 m, 1/f=298.257222101)\n`;
-    reportTxt += `Dengeleme Modu      : İz Minimizasyonlu 3D Serbest Ağ Dengelemesi (N+)\n`;
+    reportTxt += `Dengeleme Modu      : ${
+      isPlaneHeight
+        ? 'Plane + Height (2D Yatay + 1D Düşey), Tüm İstasyonlarda Eşit İz Minimizasyonu'
+        : 'İç Kısıtlı Serbest Ağ Dengelemesi (N+)'
+    }\n`;
     reportTxt += `Hesaplama Tarihi    : ${new Date().toLocaleString('tr-TR')}\n\n`;
 
     if (adjustmentResult.processingStandards) {
@@ -178,17 +190,36 @@ export const ReportExportTab: React.FC<Props> = ({
     }
 
     reportTxt += `DENGELEME İSTATİSTİKLERİ:\n`;
-    reportTxt += `Birim Ölçü St. Hatası (sigma_0) : ${adjustmentResult.sigma0Aposteriori.toFixed(4)}\n`;
-    reportTxt += `Serbestlik Derecesi (DOF)       : ${adjustmentResult.dof}\n`;
     reportTxt += `Toplam Ölçü Sayısı (3*m)        : ${adjustmentResult.totalObservations}\n`;
-    reportTxt += `Toplam Bilinmeyen Sayısı (3*u)  : ${adjustmentResult.totalUnknowns}\n`;
-    reportTxt += `Kalıntı Kareler Toplamı [vPv]   : ${adjustmentResult.vPv.toFixed(6)}\n`;
+    reportTxt += `Toplam Bilinmeyen (3*n)         : ${totalUnk}\n`;
+    reportTxt += `Datum Defekti (Yatay+Düşey)     : ${datumDefect} (2 Yatay + 1 Düşey)\n`;
+    reportTxt += `Bağımsız Parametre              : ${indepUnk}\n`;
+    reportTxt += `Serbestlik Derecesi (DOF)       : ${adjustmentResult.dof}${
+      isPlaneHeight
+        ? ` (Yatay: ${adjustmentResult.planeStats!.dof}, Düşey: ${adjustmentResult.heightStats!.dof})`
+        : ''
+    }\n`;
+    if (isPlaneHeight) {
+      const p = adjustmentResult.planeStats!;
+      const h = adjustmentResult.heightStats!;
+      reportTxt += `Plane UWE (2D Yatay)            : ${p.uwe.toFixed(4)} (%95 Sınır: ${p.uweLowerBound.toFixed(4)} - ${p.uweUpperBound.toFixed(4)})\n`;
+      reportTxt += `Height UWE (1D Düşey)           : ${h.uwe.toFixed(4)} (%95 Sınır: ${h.uweLowerBound.toFixed(4)} - ${h.uweUpperBound.toFixed(4)})\n`;
+    }
+    reportTxt += `Genel Birim Ölçü Hatası (sigma0): ${adjustmentResult.sigma0Aposteriori.toFixed(4)}\n`;
+    reportTxt += `Kalıntı Kareler Toplamı [vPv]   : ${adjustmentResult.vPv.toFixed(6)}${
+      isPlaneHeight
+        ? ` (Yatay: ${adjustmentResult.planeStats!.vPv.toFixed(4)}, Düşey: ${adjustmentResult.heightStats!.vPv.toFixed(4)})`
+        : ''
+    }\n`;
     if (adjustmentResult.matrixDiagnostics) {
       reportTxt += `Tasarım Matrisi A Boyutu        : ${adjustmentResult.matrixDiagnostics.numRowsA} x ${adjustmentResult.matrixDiagnostics.numColsA} (${adjustmentResult.matrixDiagnostics.sparsityPercent.toFixed(1)}% Seyreklik)\n`;
+      if (adjustmentResult.matrixDiagnostics.planeMatrix && adjustmentResult.matrixDiagnostics.heightMatrix) {
+        reportTxt += `Plane / Height Matris Boyutları : A_plane ${adjustmentResult.matrixDiagnostics.planeMatrix.rowsA}x${adjustmentResult.matrixDiagnostics.planeMatrix.colsA}, A_height ${adjustmentResult.matrixDiagnostics.heightMatrix.rowsA}x${adjustmentResult.matrixDiagnostics.heightMatrix.colsA}\n`;
+      }
       reportTxt += `Normal Matris Kondisyon Sayısı  : ${adjustmentResult.matrixDiagnostics.conditionNumberN.toFixed(2)}\n`;
       reportTxt += `Ortalama Serbestlik Katkısı (r̄) : ${adjustmentResult.matrixDiagnostics.averageRedundancy.toFixed(3)}\n`;
     }
-    reportTxt += `Ki-Kare Testi (95% Güven)       : ${adjustmentResult.chiSquareTest.passed ? 'GEÇTİ (Model Uyumlu)' : 'KRİTİK UYARI'}\n`;
+    reportTxt += `Ki-Kare Testi (95% Güven)       : ${adjustmentResult.chiSquareTest.passed ? 'GEÇTİ (Model Uyumlu)' : 'ARALIK DIŞI (UWE İnceleyiniz)'}\n`;
     reportTxt += `Baarda w-testi Kaba Hatalar     : ${adjustmentResult.outliers.length > 0 ? adjustmentResult.outliers.join(', ') : 'Kaba Hata Tespit Edilmedi'}\n\n`;
 
     reportTxt += `--------------------------------------------------------------------------------\n`;
@@ -234,7 +265,7 @@ export const ReportExportTab: React.FC<Props> = ({
 
     reportTxt += `\n--------------------------------------------------------------------------------\n`;
     reportTxt += `BAZ VEKTÖRLERİ VE DÜZELTME KALINTILARI:\n`;
-    reportTxt += `BazID       Başlangıç->Bitiş     Uzunluk(m)    dX(m)       dY(m)       dZ(m)     %Fix    dZWD(mm)  vx(mm)   vy(mm)   vz(mm)  vMek(mm)  w-Test\n`;
+    reportTxt += `BazID       Başlangıç->Bitiş     Uzunluk(m)    dX(m)       dY(m)       dZ(m)     %Fix    vN(mm)   vE(mm)  vHt(mm)  vMek(mm)  wPln   wHgt  wMaks\n`;
     reportTxt += `--------------------------------------------------------------------------------\n`;
 
     adjustmentResult.baselines.forEach((b) => {
@@ -245,14 +276,15 @@ export const ReportExportTab: React.FC<Props> = ({
       const dy = b.dY.toFixed(3).padStart(11);
       const dz = b.dZ.toFixed(3).padStart(11);
       const fx = (b.fixedAmbiguityPct !== undefined ? `${b.fixedAmbiguityPct.toFixed(0)}%` : '-').padStart(7);
-      const zw = (b.zwdEstimatedMm !== undefined ? b.zwdEstimatedMm.toFixed(1) : '-').padStart(10);
-      const vx = (b.vX ?? 0).toFixed(1).padStart(8);
-      const vy = (b.vY ?? 0).toFixed(1).padStart(8);
-      const vz = (b.vZ ?? 0).toFixed(1).padStart(8);
+      const vn = (b.vN ?? 0).toFixed(1).padStart(8);
+      const ve = (b.vE ?? 0).toFixed(1).padStart(8);
+      const vht = (b.vHt ?? 0).toFixed(1).padStart(8);
       const vm = (b.spatialV ?? 0).toFixed(1).padStart(9);
-      const wt = (b.wTest ?? 0).toFixed(2).padStart(7);
+      const wp = (b.wPlane ?? 0).toFixed(2).padStart(6);
+      const wh = (b.wHeight ?? 0).toFixed(2).padStart(6);
+      const wt = (b.wTest ?? 0).toFixed(2).padStart(6);
 
-      reportTxt += `${id} ${route} ${len} ${dx} ${dy} ${dz} ${fx} ${zw} ${vx} ${vy} ${vz} ${vm} ${wt}\n`;
+      reportTxt += `${id} ${route} ${len} ${dx} ${dy} ${dz} ${fx} ${vn} ${ve} ${vht} ${vm} ${wp} ${wh} ${wt}\n`;
     });
 
     const blob = new Blob([reportTxt], { type: 'text/plain;charset=utf-8' });
@@ -527,13 +559,10 @@ export const ReportExportTab: React.FC<Props> = ({
         {/* Report Header */}
         <div className="text-center border-b-2 border-slate-900 pb-4 space-y-1">
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 uppercase tracking-tight">
-            GNSS 3D AĞ DENGELEME VE HESAP RAPORU
+            GNSS AĞ DENGELEME VE HESAP RAPORU
           </h1>
-          <div className="text-xs text-slate-600 font-medium flex items-center justify-center gap-2 flex-wrap">
-            <span>3D Gauss-Markov Ağ Dengelemesi ve Doğruluk Değerlendirmesi</span>
-            <span className="text-[10px] bg-amber-100 text-amber-900 border border-amber-300 font-bold px-2 py-0.5 rounded">
-              Beta / Doğrulama Sürümü
-            </span>
+          <div className="text-xs text-slate-600 font-medium">
+            Plane + Height (2D Yatay + 1D Düşey) İç Kısıtlı Serbest Ağ Dengelemesi · GRS80 Elipsoidi
           </div>
         </div>
 
@@ -554,146 +583,207 @@ export const ReportExportTab: React.FC<Props> = ({
           <div>
             <span className="text-slate-500 block text-[10px] font-semibold">Dengeleme Modu:</span>
             <strong className="text-slate-900">
-              İz Minimizasyonlu 3D Serbest Ağ (N⁺)
+              Plane + Height (2D+1D) · Eşit İz Min.
             </strong>
           </div>
         </div>
 
         {/* Adjustment Summary Metrics */}
-        <div className="border border-slate-200 rounded-xl p-4 space-y-3 text-xs bg-slate-50/50 print:bg-transparent">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-            <span className="font-bold text-slate-900 uppercase tracking-wider text-[11px]">
-              Dengeleme Modeli ve İstatistiki Doğruluk Özeti (DynAdjust)
-            </span>
-            <span
-              className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
-                adjustmentResult.chiSquareTest.passed
-                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                  : 'bg-amber-100 text-amber-800 border border-amber-300'
-              }`}
-            >
-              {adjustmentResult.chiSquareTest.passed ? 'Kİ-KARE TESTİ: GEÇTİ (MODEL UYUMLU)' : 'Kİ-KARE TESTİ: UYARI'}
-            </span>
-          </div>
+        {(() => {
+          const ps = adjustmentResult.planeStats;
+          const hs = adjustmentResult.heightStats;
+          const totalUnk = adjustmentResult.totalUnknowns;
+          const defect = adjustmentResult.datumDefect ?? 3;
+          const indep = adjustmentResult.independentUnknowns ?? Math.max(0, totalUnk - defect);
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 font-mono text-[11px]">
-            <div>
-              <span className="text-slate-500 block font-sans">Birim Ölçü St. Hatası (σ₀):</span>
-              <strong className="text-slate-900 text-sm">{adjustmentResult.sigma0Aposteriori.toFixed(4)}</strong>
-            </div>
-            <div>
-              <span className="text-slate-500 block font-sans">Serbestlik Derecesi (r = n - u):</span>
-              <strong className="text-slate-900 text-sm">{adjustmentResult.dof}</strong> (Ölçü: {adjustmentResult.totalObservations}, Bilinmeyen: {adjustmentResult.totalUnknowns})
-            </div>
-            <div>
-              <span className="text-slate-500 block font-sans">Kalıntı Kareler Toplamı [vPv]:</span>
-              <strong className="text-slate-900 text-sm">{adjustmentResult.vPv.toFixed(4)}</strong>
-            </div>
-            <div>
-              <span className="text-slate-500 block font-sans">Baarda Kaba Hata Tespiti:</span>
-              <strong className={adjustmentResult.outliers.length === 0 ? 'text-emerald-700 text-sm' : 'text-rose-700 text-sm'}>
-                {adjustmentResult.outliers.length === 0 ? '0 Kaba Hata (Tam Uyumlu)' : `${adjustmentResult.outliers.length} Hata (${adjustmentResult.outliers.join(', ')})`}
-              </strong>
-            </div>
-          </div>
-        </div>
+          return (
+            <>
+              <div className="border border-slate-200 rounded-xl p-4 space-y-3 text-xs bg-slate-50/50 print:bg-transparent">
+                <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                  <span className="font-bold text-slate-900 uppercase tracking-wider text-[11px]">
+                    Plane + Height Dengeleme Modeli ve İstatistiki Doğruluk Özeti
+                  </span>
+                  <span
+                    className={`text-[11px] font-bold ${
+                      adjustmentResult.chiSquareTest.passed ? 'text-emerald-800' : 'text-amber-800'
+                    }`}
+                  >
+                    {adjustmentResult.chiSquareTest.passed
+                      ? '● Kİ-KARE TESTİ: ARALIK İÇİ'
+                      : '▲ Kİ-KARE TESTİ: SINIR DIŞI'}
+                  </span>
+                </div>
 
-        {/* Jeodezik Ağ Doğruluk ve Kalite Kriterleri */}
-        <div className="border border-slate-200 rounded-xl p-4 space-y-2 bg-gradient-to-r from-slate-50 to-indigo-50/30 print:bg-transparent">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-            <span className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
-              <Award className="w-4 h-4 text-indigo-700" />
-              <span>Jeodezik Ağ Kalite ve Doğruluk Kriterleri Tablosu</span>
-            </span>
-            <span className="text-[10px] font-semibold text-slate-600">
-              3D Ağ Doğruluk ve Güvenilirlik Kriterleri
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-            {/* Criteria 1: sigma_0 */}
-            <div className="p-2.5 rounded-lg border bg-white border-slate-200">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-slate-700">Birim Ölçü Hatası (σ₀)</span>
-                <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
-                  adjustmentResult.sigma0Aposteriori >= 0.6 && adjustmentResult.sigma0Aposteriori <= 1.4
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : 'bg-amber-100 text-amber-800'
-                }`}>
-                  {adjustmentResult.sigma0Aposteriori >= 0.6 && adjustmentResult.sigma0Aposteriori <= 1.4 ? 'UYGUN' : 'UYARI'}
-                </span>
-              </div>
-              <div className="font-mono text-slate-900 font-bold mt-1">
-                σ₀ = {adjustmentResult.sigma0Aposteriori.toFixed(4)}
-              </div>
-              <span className="text-[10px] text-slate-500">Tolerans: 0.70 ≤ σ₀ ≤ 1.30</span>
-            </div>
-
-            {/* Criteria 2: Chi-squared */}
-            <div className="p-2.5 rounded-lg border bg-white border-slate-200">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-slate-700">Ki-Kare Modeli (χ²)</span>
-                <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
-                  adjustmentResult.chiSquareTest.passed
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : 'bg-rose-100 text-rose-800'
-                }`}>
-                  {adjustmentResult.chiSquareTest.passed ? 'GEÇTİ' : 'UYARI'}
-                </span>
-              </div>
-              <div className="font-mono text-slate-900 font-bold mt-1">
-                vPv = {adjustmentResult.vPv.toFixed(2)}
-              </div>
-              <span className="text-[10px] text-slate-500">95% Güven Aralığı İçi</span>
-            </div>
-
-            {/* Criteria 3: Max Semi-Major Axis */}
-            {(() => {
-              const hasFixedDatum = adjustmentResult.fixedStationIds.length > 0;
-              const maxA = Math.max(
-                ...Object.values(adjustmentResult.stations)
-                  .filter((s) => !(hasFixedDatum && s.isFixed.x && s.isFixed.y && s.isFixed.z))
-                  .map((s) => s.semiMajor ?? 0),
-                0
-              );
-              const maxPassed = maxA <= 30.0;
-              return (
-                <div className="p-2.5 rounded-lg border bg-white border-slate-200">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-slate-700">Maksimum Hata Elipsi (a)</span>
-                    <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
-                      maxPassed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-                    }`}>
-                      {maxPassed ? 'KABUL' : 'AŞILDI'}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 font-mono tabular-nums text-[11px]">
+                  <div>
+                    <span className="text-slate-500 block font-sans">Plane UWE (2D Yatay):</span>
+                    <strong className="text-slate-900 text-sm">
+                      {(ps?.uwe ?? adjustmentResult.sigma0Aposteriori).toFixed(4)}
+                    </strong>
+                    {ps && (
+                      <span className="block text-[10px] text-slate-500">
+                        ({ps.uweLowerBound.toFixed(4)} – {ps.uweUpperBound.toFixed(4)})
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block font-sans">Height UWE (1D Düşey):</span>
+                    <strong className="text-slate-900 text-sm">
+                      {(hs?.uwe ?? adjustmentResult.sigma0Aposteriori).toFixed(4)}
+                    </strong>
+                    {hs && (
+                      <span className="block text-[10px] text-slate-500">
+                        ({hs.uweLowerBound.toFixed(4)} – {hs.uweUpperBound.toFixed(4)})
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block font-sans">Serbestlik (DOF) &amp; Bilinmeyen:</span>
+                    <strong className="text-slate-900 text-sm">{adjustmentResult.dof}</strong>
+                    {ps && hs && (
+                      <span className="text-slate-600"> ({ps.dof} Yatay + {hs.dof} Düşey)</span>
+                    )}
+                    <span className="block text-[10px] text-slate-500">
+                      {totalUnk} Bilinmeyen / {defect} Defekt / {indep} Bağımsız
                     </span>
                   </div>
-                  <div className="font-mono text-slate-900 font-bold mt-1">
-                    a_maks = {maxA.toFixed(1)} mm
+                  <div>
+                    <span className="text-slate-500 block font-sans">[vPv] &amp; Baarda Kaba Hata:</span>
+                    <strong className="text-slate-900 text-sm">{adjustmentResult.vPv.toFixed(4)}</strong>
+                    <span
+                      className={`block text-[10px] font-sans font-bold ${
+                        adjustmentResult.outliers.length === 0 ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {adjustmentResult.outliers.length === 0
+                        ? '● 0 Kaba Hata (Temiz)'
+                        : `✖ ${adjustmentResult.outliers.length} Hata (${adjustmentResult.outliers.join(', ')})`}
+                    </span>
                   </div>
-                  <span className="text-[10px] text-slate-500">Tolerans Sınırı: a ≤ 30.0 mm</span>
                 </div>
-              );
-            })()}
+              </div>
 
-            {/* Criteria 4: Baarda Outlier Screening */}
-            <div className="p-2.5 rounded-lg border bg-white border-slate-200">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-slate-700">Baarda Kaba Hata (w)</span>
-                <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
-                  adjustmentResult.outliers.length === 0
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : 'bg-rose-100 text-rose-800'
-                }`}>
-                  {adjustmentResult.outliers.length === 0 ? 'TEMİZ' : 'HATA'}
-                </span>
+              {/* Jeodezik Ağ Doğruluk ve Kalite Kriterleri */}
+              <div className="border border-slate-200 rounded-xl p-4 space-y-2 bg-slate-50/40 print:bg-transparent">
+                <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                  <span className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                    <Award className="w-4 h-4 text-slate-700" />
+                    <span>Jeodezik Ağ Kalite ve Doğruluk Kriterleri Tablosu</span>
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-600">
+                    Plane + Height (2D+1D) Güvenilirlik Kriterleri
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                  {/* Criteria 1: Plane UWE */}
+                  <div className="p-2.5 rounded-lg border bg-white border-slate-200">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-700">Plane UWE (Yatay)</span>
+                      <span
+                        className={`text-[10px] font-bold ${
+                          !ps || (ps.uwe >= ps.uweLowerBound && ps.uwe <= ps.uweUpperBound)
+                            ? 'text-emerald-700'
+                            : ps.uwe < ps.uweLowerBound
+                            ? 'text-amber-700'
+                            : 'text-rose-700'
+                        }`}
+                      >
+                        {!ps || (ps.uwe >= ps.uweLowerBound && ps.uwe <= ps.uweUpperBound)
+                          ? '● ARALIK İÇİ'
+                          : ps.uwe < ps.uweLowerBound
+                          ? '▲ ALT SINIR ALTI'
+                          : '✖ ÜST SINIR ÜSTÜ'}
+                      </span>
+                    </div>
+                    <div className="font-mono tabular-nums text-slate-900 font-bold mt-1">
+                      UWE = {(ps?.uwe ?? adjustmentResult.sigma0Aposteriori).toFixed(4)}
+                    </div>
+                    {ps && (
+                      <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                        Sınır: {ps.uweLowerBound.toFixed(4)} – {ps.uweUpperBound.toFixed(4)}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Criteria 2: Height UWE */}
+                  <div className="p-2.5 rounded-lg border bg-white border-slate-200">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-700">Height UWE (Düşey)</span>
+                      <span
+                        className={`text-[10px] font-bold ${
+                          !hs || (hs.uwe >= hs.uweLowerBound && hs.uwe <= hs.uweUpperBound)
+                            ? 'text-emerald-700'
+                            : hs.uwe < hs.uweLowerBound
+                            ? 'text-amber-700'
+                            : 'text-rose-700'
+                        }`}
+                      >
+                        {!hs || (hs.uwe >= hs.uweLowerBound && hs.uwe <= hs.uweUpperBound)
+                          ? '● ARALIK İÇİ'
+                          : hs.uwe < hs.uweLowerBound
+                          ? '▲ ALT SINIR ALTI'
+                          : '✖ ÜST SINIR ÜSTÜ'}
+                      </span>
+                    </div>
+                    <div className="font-mono tabular-nums text-slate-900 font-bold mt-1">
+                      UWE = {(hs?.uwe ?? adjustmentResult.sigma0Aposteriori).toFixed(4)}
+                    </div>
+                    {hs && (
+                      <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                        Sınır: {hs.uweLowerBound.toFixed(4)} – {hs.uweUpperBound.toFixed(4)}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Criteria 3: Max Semi-Major Axis */}
+                  {(() => {
+                    const hasFixedDatum = adjustmentResult.fixedStationIds.length > 0;
+                    const maxA = Math.max(
+                      ...Object.values(adjustmentResult.stations)
+                        .filter((s) => !(hasFixedDatum && s.isFixed.x && s.isFixed.y && s.isFixed.z))
+                        .map((s) => s.semiMajor ?? 0),
+                      0
+                    );
+                    const maxPassed = maxA <= 30.0;
+                    return (
+                      <div className="p-2.5 rounded-lg border bg-white border-slate-200">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-slate-700">Maks. Hata Elipsi (a)</span>
+                          <span className={`text-[10px] font-bold ${maxPassed ? 'text-emerald-700' : 'text-rose-700'}`}>
+                            {maxPassed ? '● KABUL' : '✖ AŞILDI'}
+                          </span>
+                        </div>
+                        <div className="font-mono tabular-nums text-slate-900 font-bold mt-1">
+                          a_maks = {maxA.toFixed(1)} mm
+                        </div>
+                        <span className="text-[10px] text-slate-500">Tolerans Sınırı: a ≤ 30.0 mm</span>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Criteria 4: Baarda Outlier Screening */}
+                  <div className="p-2.5 rounded-lg border bg-white border-slate-200">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-700">Baarda Kaba Hata (w)</span>
+                      <span
+                        className={`text-[10px] font-bold ${
+                          adjustmentResult.outliers.length === 0 ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
+                        {adjustmentResult.outliers.length === 0 ? '● TEMİZ' : '✖ HATA'}
+                      </span>
+                    </div>
+                    <div className="font-mono tabular-nums text-slate-900 font-bold mt-1">
+                      {adjustmentResult.outliers.length} Adet Kaba Hata
+                    </div>
+                    <span className="text-[10px] text-slate-500">Kritik Değer: |w| ≤ {config.wCrit}</span>
+                  </div>
+                </div>
               </div>
-              <div className="font-mono text-slate-900 font-bold mt-1">
-                {adjustmentResult.outliers.length} Adet Kaba Hata
-              </div>
-              <span className="text-[10px] text-slate-500">Kritik Değer: |w| ≤ {config.wCrit}</span>
-            </div>
-          </div>
-        </div>
+            </>
+          );
+        })()}
 
         {/* Hesaplama Standartları ve Kullanılan Modeller */}
         {adjustmentResult.processingStandards && (
@@ -967,7 +1057,7 @@ export const ReportExportTab: React.FC<Props> = ({
         {/* Table 2: Baselines & Residuals */}
         <div className="space-y-2">
           <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
-            2. Çift Fark Baz Vektörleri ve Dengeleme Kalıntıları (vPv)
+            2. Çift Fark Baz Vektörleri ve Plane + Height Kalıntıları (vN, vE, vHt)
           </h3>
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
             <table className="w-full text-left text-[11px] border-collapse font-mono">
@@ -976,54 +1066,64 @@ export const ReportExportTab: React.FC<Props> = ({
                   <th className="p-2">Baz ID</th>
                   <th className="p-2">Güzergah</th>
                   <th className="p-2 text-right">Uzunluk (m)</th>
-                  <th className="p-2 text-center">% Fixed</th>
-                  <th className="p-2 text-center">Atmosfer / Gelgit</th>
+                  <th className="p-2 text-right">% Fixed</th>
+                  <th className="p-2 text-left">Atmosfer / Gelgit</th>
                   <th className="p-2 text-right">&Delta;X (m)</th>
                   <th className="p-2 text-right">&Delta;Y (m)</th>
                   <th className="p-2 text-right">&Delta;Z (m)</th>
-                  <th className="p-2 text-right">vX (mm)</th>
-                  <th className="p-2 text-right">vY (mm)</th>
-                  <th className="p-2 text-right">vZ (mm)</th>
-                  <th className="p-2 text-right">v_3D (mm)</th>
-                  <th className="p-2 text-right">r_i (Serbestlik)</th>
-                  <th className="p-2 text-right">Baarda w</th>
+                  <th className="p-2 text-right">vN (mm)</th>
+                  <th className="p-2 text-right">vE (mm)</th>
+                  <th className="p-2 text-right">vHt (mm)</th>
+                  <th className="p-2 text-right">v_Mekan (mm)</th>
+                  <th className="p-2 text-right">r_Yatay / r_Düşey</th>
+                  <th className="p-2 text-right">w_Yatay / w_Düşey</th>
+                  <th className="p-2 text-right">w_Maks</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 tabular-nums">
-                {adjustmentResult.baselines.map((b) => (
-                  <tr key={b.id} className={b.isOutlier ? 'bg-rose-50' : 'hover:bg-slate-50'}>
-                    <td className="p-2 font-sans font-bold text-slate-900">{b.id}</td>
-                    <td className="p-2 font-sans text-slate-700 whitespace-nowrap">{b.fromId} &rarr; {b.toId}</td>
-                    <td className="p-2 text-right">{b.length.toFixed(3)}</td>
-                    <td className="p-2 text-center font-bold">
-                      {b.fixedAmbiguityPct !== undefined ? (
-                        <span className={b.lowAmbiguityDownweighted ? 'text-amber-800' : 'text-emerald-800'}>
-                          %{b.fixedAmbiguityPct.toFixed(0)}
-                          {b.lowAmbiguityDownweighted ? ' ▲' : ''}
+                {adjustmentResult.baselines.map((b) => {
+                  const rPlane = b.redundancyPlane ?? ((b.redundancyNumber ?? 0) * 2) / 3;
+                  const rHeight = b.redundancyHeight ?? (b.redundancyNumber ?? 0) / 3;
+                  return (
+                    <tr key={b.id} className={b.isOutlier ? 'bg-rose-50' : 'hover:bg-slate-50'}>
+                      <td className="p-2 font-sans font-bold text-slate-900">{b.id}</td>
+                      <td className="p-2 font-sans text-slate-700 whitespace-nowrap">{b.fromId} &rarr; {b.toId}</td>
+                      <td className="p-2 text-right">{b.length.toFixed(3)}</td>
+                      <td className="p-2 text-right font-bold">
+                        {b.fixedAmbiguityPct !== undefined ? (
+                          <span className={b.lowAmbiguityDownweighted ? 'text-amber-800' : 'text-emerald-800'}>
+                            %{b.fixedAmbiguityPct.toFixed(0)}
+                            {b.lowAmbiguityDownweighted ? ' ▲' : ''}
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td className="p-2 text-left font-sans text-[10px] whitespace-nowrap">
+                        {b.zwdEstimatedMm !== undefined ? `ΔZWD ${b.zwdEstimatedMm.toFixed(1)}mm` : 'Saastamoinen'}
+                        {b.tideCorrectionApplied ? ' · Gelgit' : ''}
+                      </td>
+                      <td className="p-2 text-right">{b.dX.toFixed(4)}</td>
+                      <td className="p-2 text-right">{b.dY.toFixed(4)}</td>
+                      <td className="p-2 text-right">{b.dZ.toFixed(4)}</td>
+                      <td className="p-2 text-right text-slate-700">{(b.vN ?? 0).toFixed(1)}</td>
+                      <td className="p-2 text-right text-slate-700">{(b.vE ?? 0).toFixed(1)}</td>
+                      <td className="p-2 text-right text-slate-700">{(b.vHt ?? 0).toFixed(1)}</td>
+                      <td className="p-2 text-right font-bold text-slate-900">{(b.spatialV ?? 0).toFixed(1)}</td>
+                      <td className="p-2 text-right text-slate-700">
+                        {rPlane.toFixed(2)} / {rHeight.toFixed(2)}
+                      </td>
+                      <td className="p-2 text-right text-slate-700">
+                        {(b.wPlane ?? 0).toFixed(2)} / {(b.wHeight ?? 0).toFixed(2)}
+                      </td>
+                      <td className="p-2 text-right font-bold">
+                        <span className={b.isOutlier ? 'text-rose-700 font-black' : 'text-slate-800'}>
+                          {(b.wTest ?? 0).toFixed(2)} {b.isOutlier ? '✖' : ''}
                         </span>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                    <td className="p-2 text-center font-sans text-[10px] whitespace-nowrap">
-                      {b.zwdEstimatedMm !== undefined ? `ΔZWD ${b.zwdEstimatedMm.toFixed(1)}mm` : 'Saastamoinen'}
-                      {b.tideCorrectionApplied ? ' • Gelgit ●' : ''}
-                    </td>
-                    <td className="p-2 text-right">{b.dX.toFixed(4)}</td>
-                    <td className="p-2 text-right">{b.dY.toFixed(4)}</td>
-                    <td className="p-2 text-right">{b.dZ.toFixed(4)}</td>
-                    <td className="p-2 text-right text-slate-600">{(b.vX ?? 0).toFixed(1)}</td>
-                    <td className="p-2 text-right text-slate-600">{(b.vY ?? 0).toFixed(1)}</td>
-                    <td className="p-2 text-right text-slate-600">{(b.vZ ?? 0).toFixed(1)}</td>
-                    <td className="p-2 text-right font-bold text-slate-900">{(b.spatialV ?? 0).toFixed(1)}</td>
-                    <td className="p-2 text-right font-bold text-indigo-700">{(b.redundancyNumber ?? 1.0).toFixed(2)}</td>
-                    <td className="p-2 text-right font-bold">
-                      <span className={b.isOutlier ? 'text-rose-700 font-black' : 'text-slate-800'}>
-                        {(b.wTest ?? 0).toFixed(2)} {b.isOutlier ? '(!)' : ''}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

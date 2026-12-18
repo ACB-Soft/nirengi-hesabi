@@ -118,14 +118,29 @@ function generateProjectSummaryText(project: SavedProject): string {
   text += '1. DENGELEME VE İSTATİSTİK ÖZETİ\n';
   text += '--------------------------------------------------------------------------------\n';
   if (adj) {
-    text += `Dengeleme Türü      : 3B Serbest Ağ Dengelemesi (Unconstrained)\n`;
-    text += `Serbestlik Derecesi : ${adj.dof}\n`;
+    const isPlaneHeight = adj.adjustmentModel === 'PLANE_PLUS_HEIGHT' && !!adj.planeStats && !!adj.heightStats;
+    const totalUnk = adj.totalUnknowns;
+    const defect = adj.datumDefect ?? 3;
+    const indep = adj.independentUnknowns ?? Math.max(0, totalUnk - defect);
+
+    text += `Dengeleme Türü      : ${
+      isPlaneHeight
+        ? 'Plane + Height (2D Yatay + 1D Düşey), Tüm İstasyonlarda Eşit İz Minimizasyonu'
+        : '3B Serbest Ağ Dengelemesi (Unconstrained)'
+    }\n`;
     text += `Toplam Ölçü Sayısı  : ${adj.totalObservations} (dX, dY, dZ)\n`;
-    text += `Bilinmeyen Sayısı   : ${adj.totalUnknowns}\n`;
+    text += `Toplam Bilinmeyen   : ${totalUnk} (Defekt: ${defect} [2 Yatay + 1 Düşey], Bağımsız: ${indep})\n`;
+    text += `Serbestlik Derecesi : ${adj.dof}${
+      isPlaneHeight ? ` (Yatay: ${adj.planeStats!.dof}, Düşey: ${adj.heightStats!.dof})` : ''
+    }\n`;
+    if (isPlaneHeight) {
+      text += `Plane UWE (2D)      : ${adj.planeStats!.uwe.toFixed(4)} (%95 Sınır: ${adj.planeStats!.uweLowerBound.toFixed(4)} - ${adj.planeStats!.uweUpperBound.toFixed(4)})\n`;
+      text += `Height UWE (1D)     : ${adj.heightStats!.uwe.toFixed(4)} (%95 Sınır: ${adj.heightStats!.uweLowerBound.toFixed(4)} - ${adj.heightStats!.uweUpperBound.toFixed(4)})\n`;
+    }
     text += `A-Priori Birim Ölçü : ${adj.sigma0Apriori.toFixed(4)}\n`;
-    text += `A-Posteriori σ₀     : ${adj.sigma0Aposteriori.toFixed(4)}\n`;
-    text += `Ki-Kare Testi       : ${adj.chiSquareTest?.passed ? 'BAŞARILI (KABUL EDİLDİ)' : 'UYARI (Tolerans Dışı)'} ` +
-      `[T = ${adj.chiSquareTest?.testStatistic.toFixed(2)}, Sınırlar: ${adj.chiSquareTest?.lowerLimit.toFixed(2)} - ${adj.chiSquareTest?.upperLimit.toFixed(2)}]\n`;
+    text += `Genel A-Posteriori  : ${adj.sigma0Aposteriori.toFixed(4)}\n`;
+    text += `Ki-Kare Testi       : ${adj.chiSquareTest?.passed ? 'ARALIK İÇİ (MODEL UYUMLU)' : 'SINIR DIŞI (UWE İNCELEYİNİZ)'} ` +
+      `[vPv = ${adj.vPv.toFixed(4)}]\n`;
     text += `Yineleme Sayısı     : ${adj.iterations}\n`;
     text += `Maks. Düzeltme      : ${adj.maxDisplacementMm.toFixed(2)} mm\n\n`;
   } else {

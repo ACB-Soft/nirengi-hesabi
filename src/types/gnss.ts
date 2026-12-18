@@ -163,9 +163,16 @@ export interface BaselineVector {
   vX?: number; // residual in mm
   vY?: number; // residual in mm
   vZ?: number; // residual in mm
+  vN?: number; // horizontal North residual in mm
+  vE?: number; // horizontal East residual in mm
+  vHt?: number; // vertical Height residual in mm
   spatialV?: number; // mm
-  wTest?: number; // Baarda w-test statistic
-  redundancyNumber?: number; // r_i redundancy number (0 to 1)
+  wTest?: number; // Max Baarda w-test statistic
+  wPlane?: number; // Horizontal Plane Baarda w-test statistic
+  wHeight?: number; // Vertical Height Baarda w-test statistic
+  redundancyNumber?: number; // Total r_i redundancy number (0 to 3)
+  redundancyPlane?: number; // Horizontal r_i (0 to 2)
+  redundancyHeight?: number; // Vertical r_i (0 to 1)
   isOutlier?: boolean;
   excluded?: boolean;
   exclusionReason?: string;
@@ -197,6 +204,18 @@ export interface MatrixDiagnostics {
   conditionNumberN: number;
   averageRedundancy: number;
   maxCorrelation: number;
+  planeMatrix?: {
+    rowsA: number;
+    colsA: number;
+    conditionNumberN: number;
+    averageRedundancy: number;
+  };
+  heightMatrix?: {
+    rowsA: number;
+    colsA: number;
+    conditionNumberN: number;
+    averageRedundancy: number;
+  };
 }
 
 export interface ExcludedBaselineRecord {
@@ -223,16 +242,36 @@ export interface ProcessingStandardsSummary {
   downweightedBaselineCount: number;
 }
 
+export interface PlaneHeightComponentStats {
+  uwe: number; // A posteriori Unit Weight Error: sqrt(v'Pv / dof)
+  dof: number;
+  totalObservations: number;
+  totalUnknowns: number;
+  datumDefect: number;
+  independentUnknowns: number;
+  vPv: number;
+  chiSquarePassed: boolean;
+  uweLowerBound: number; // sqrt(chi2_low / dof) — Topcon Bounds[0]
+  uweUpperBound: number; // sqrt(chi2_high / dof) — Topcon Bounds[1]
+  chiLowerBound: number;
+  chiUpperBound: number;
+}
+
 export interface AdjustmentResult {
   mode: AdjustmentMode;
+  adjustmentModel?: 'PLANE_PLUS_HEIGHT' | '3D_ECEF';
   fixedStationIds: string[];
   unknownStationIds: string[];
-  dof: number; // Degrees of Freedom: 3*m - 3*u
+  dof: number; // Total Degrees of Freedom: dofPlane + dofHeight = 3*m - (3*n - 3)
   totalObservations: number; // 3 * active baselines
-  totalUnknowns: number; // 3 * unknown stations
+  totalUnknowns: number; // Total coordinate parameters (3 * n, e.g. 15)
+  datumDefect?: number; // Datum defect (3 = 2 Plane + 1 Height)
+  independentUnknowns?: number; // Independent estimable parameters (3 * n - 3, e.g. 12)
   sigma0Apriori: number; // 1.000
-  sigma0Aposteriori: number; // sqrt(v'Pv / dof)
+  sigma0Aposteriori: number; // Global sqrt(v'Pv / dof)
   vPv: number;
+  planeStats?: PlaneHeightComponentStats;
+  heightStats?: PlaneHeightComponentStats;
   chiSquareTest: {
     passed: boolean;
     lowerLimit: number;

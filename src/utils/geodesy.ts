@@ -2067,13 +2067,150 @@ export function checkNetworkConnectivity(stationKeys: string[], baselines: Basel
   return visited.size === stationKeys.length;
 }
 
+// ============================================================================
+// EXACT CHI-SQUARE QUANTILE HELPERS (TOPCON UWE BOUNDS)
+// ============================================================================
+
+function logGamma(z: number): number {
+  const cof = [
+    76.18009172947146,
+    -86.50532032941677,
+    24.01409824083091,
+    -1.231739572450155,
+    0.1208650973866179e-2,
+    -0.5395239384953e-5,
+  ];
+  let x = z;
+  let y = z;
+  let tmp = x + 5.5;
+  tmp -= (x + 0.5) * Math.log(tmp);
+  let ser = 1.000000000190015;
+  for (let j = 0; j < 6; j++) {
+    y += 1;
+    ser += cof[j] / y;
+  }
+  return -tmp + Math.log((2.5066282746310005 * ser) / x);
+}
+
+function regularizedGammaP(a: number, x: number): number {
+  if (x <= 0) return 0;
+  if (a <= 0) return 1;
+  const gln = logGamma(a);
+  if (x < a + 1.0) {
+    let ap = a;
+    let del = 1.0 / a;
+    let sum = del;
+    for (let n = 1; n <= 200; n++) {
+      ap += 1.0;
+      del *= x / ap;
+      sum += del;
+      if (Math.abs(del) < Math.abs(sum) * 1e-12) break;
+    }
+    return Math.min(1, Math.max(0, sum * Math.exp(-x + a * Math.log(x) - gln)));
+  } else {
+    let b = x + 1.0 - a;
+    let c = 1.0 / 1e-30;
+    let d = 1.0 / b;
+    let h = d;
+    for (let i = 1; i <= 200; i++) {
+      const an = -i * (i - a);
+      b += 2.0;
+      d = an * d + b;
+      if (Math.abs(d) < 1e-30) d = 1e-30;
+      c = b + an / c;
+      if (Math.abs(c) < 1e-30) c = 1e-30;
+      d = 1.0 / d;
+      const del = d * c;
+      h *= del;
+      if (Math.abs(del - 1.0) < 1e-12) break;
+    }
+    const q = Math.exp(-x + a * Math.log(x) - gln) * h;
+    return Math.min(1, Math.max(0, 1.0 - q));
+  }
+}
+
+function chiSquareInv(p: number, df: number): number {
+  if (df <= 0) return 0;
+  if (p <= 0) return 0;
+  if (p >= 1) return 1e9;
+  const a = df * 0.5;
+  let lo = 0;
+  let hi = Math.max(df * 4 + 40, 100);
+  while (regularizedGammaP(a, hi * 0.5) < p && hi < 1e7) {
+    hi *= 2;
+  }
+  for (let iter = 0; iter < 80; iter++) {
+    const mid = 0.5 * (lo + hi);
+    const cdf = regularizedGammaP(a, mid * 0.5);
+    if (cdf < p) lo = mid;
+    else hi = mid;
+  }
+  return 0.5 * (lo + hi);
+}
+
+function computeUweAndChiBounds(dof: number, confidenceLevel = 0.95) {
+  if (dof <= 0) {
+    return { chiLower: 0, chiUpper: 1e9, uweLower: 0, uweUpper: 1e4 };
+  }
+  const alphaHalf = (1.0 - confidenceLevel) * 0.5;
+  const chiLower = chiSquareInv(alphaHalf, dof);
+  const chiUpper = chiSquareInv(1.0 - alphaHalf, dof);
+  return {
+    chiLower,
+    chiUpper,
+    uweLower: Math.sqrt(chiLower / dof),
+    uweUpper: Math.sqrt(chiUpper / dof),
+  };
+}
+
+function buildEcefToEnuMatrix(latDeg: number, lonDeg: number): [
+  [number, number, number],
+  [number, number, number],
+  [number, number, number]
+] {
+  const phi = degToRad(latDeg);
+  const lam = degToRad(lonDeg);
+  const sPhi = Math.sin(phi);
+  const cPhi = Math.cos(phi);
+  const sLam = Math.sin(lam);
+  const cLam = Math.cos(lam);
+  return [
+    [-sLam, cLam, 0],
+    [-sPhi * cLam, -sPhi * sLam, cPhi],
+    [cPhi * cLam, cPhi * sLam, sPhi],
+  ];
+}
+
+function invert2x2(m: [[number, number], [number, number]]): [[number, number], [number, number]] {
+  const a = m[0][0];
+  const b = 0.5 * (m[0][1] + m[1][0]);
+  const d = m[1][1];
+  const safeA = Number.isFinite(a) && a > 1e-12 ? a : 1e-5;
+  const safeD = Number.isFinite(d) && d > 1e-12 ? d : 1e-5;
+  const safeB = Number.isFinite(b) ? b : 0;
+  const det = safeA * safeD - safeB * safeB;
+  if (Math.abs(det) < 1e-22) {
+    return [
+      [1 / safeA, 0],
+      [0, 1 / safeD],
+    ];
+  }
+  const invDet = 1.0 / det;
+  return [
+    [safeD * invDet, -safeB * invDet],
+    [-safeB * invDet, safeA * invDet],
+  ];
+}
+
 /**
- * 3D Gauss-Markov Inner-Constraint Free Network Adjustment (İz Minimizasyonlu Serbest Ağ Dengelemesi)
- * - Trace minimization of covariance matrix Sigma_xx (min tr(Sigma_xx))
- * - Exact Gauss-Jordan inversion on full-rank (3n+3) bordered system (no Tikhonov bias)
- * - Iterative Baarda Data Snooping (w-test) outlier screening & automatic gross-error exclusion
- * - Exact Q_vv = Q_k - A_k N+ A_k^T and component-wise standardized residuals
- * - Error ellipsoids (a, b, c, theta, sigma_h at 95% confidence) for all stations
+ * Topcon-Compatible Plane + Height (2D Horizontal + 1D Vertical) Inner-Constraint Free Network Adjustment
+ * - Trace minimization (Moore-Penrose N+) applied equally across ALL network stations in both 2D Plane & 1D Height
+ * - Provisional coordinates pre-aligned from reliable CORS/reference anchors via spanning-tree baseline propagation
+ *   so coarse RINEX header positions cannot drag the global network centroid
+ * - Exact GRS80 ellipsoidal coordinate evaluation (no flat-Earth error on long 50-100 km baselines)
+ * - Separate Plane UWE (DOF_plane = 2m - (2n - 2)) and Height UWE (DOF_height = m - (n - 1)) with exact 95% bounds
+ * - Separate Plane & Height Baarda Data Snooping (w-test) with exact Q_vv = Q_k - A_k N+ A_k^T
+ * - Explicit reporting of total unknowns (3n), datum defect (3), and independent estimable parameters (3n - 3)
  */
 export function perform3DNetworkAdjustment(
   inputStations: Record<string, Station>,
@@ -2094,100 +2231,135 @@ export function perform3DNetworkAdjustment(
 
     const fixedStationIds: string[] = [];
     const unknownStationIds: string[] = [...stationKeys];
-    const numUnknowns = 3 * nStn;
+    const numUnknownsTotal = 3 * nStn;
+    const numPlaneUnknowns = 2 * nStn;
+    const numHeightUnknowns = nStn;
 
     const unknownIndexMap: Record<string, number> = {};
     for (let i = 0; i < nStn; i++) {
       unknownIndexMap[unknownStationIds[i]] = i;
     }
 
-    // Seed initial coordinates once
+    // 1. Seed initial coordinates and pre-align Rover / coarse stations via best-quality spanning tree
+    //    so equal inner-constraint minimization does not absorb 30-40 m header coordinate offsets into CORS stations.
     const initialCoords: Record<string, { x: number; y: number; z: number }> = {};
-    let seedStn: string | null = null;
+    const anchorIds: string[] = [];
+    let fallbackSeed: string | null = null;
+
     for (const id of stationKeys) {
       const st = inputStations[id];
       const x = Number(st.x) || 0;
       const y = Number(st.y) || 0;
       const z = Number(st.z) || 0;
       initialCoords[id] = { x, y, z };
-      if (!seedStn && (x !== 0 || y !== 0 || z !== 0)) {
-        seedStn = id;
+      const isNonZero = x !== 0 || y !== 0 || z !== 0;
+      if (isNonZero && !fallbackSeed) fallbackSeed = id;
+      const isReliableRef =
+        isNonZero && (st.type === 'CORS' || (st.isFixed?.x && st.isFixed?.y && st.isFixed?.z));
+      if (isReliableRef) {
+        anchorIds.push(id);
       }
     }
-    if (!seedStn) return null;
+    if (!fallbackSeed && anchorIds.length === 0) return null;
 
-    // Propagate zero coordinates along baseline spanning tree if any station starts at (0,0,0)
-    const hasZeroCoords = stationKeys.some(
-      (id) => initialCoords[id].x === 0 && initialCoords[id].y === 0 && initialCoords[id].z === 0
-    );
-    if (hasZeroCoords) {
-      const queue = [seedStn];
-      const visited = new Set<string>([seedStn]);
-      while (queue.length > 0) {
-        const curr = queue.shift()!;
-        const currC = initialCoords[curr];
-        for (const b of workingBaselines) {
-          if (b.excluded) continue;
-          if (b.fromId === curr && !visited.has(b.toId)) {
-            if (initialCoords[b.toId].x === 0 && initialCoords[b.toId].y === 0 && initialCoords[b.toId].z === 0) {
-              initialCoords[b.toId] = {
-                x: currC.x + b.dX,
-                y: currC.y + b.dY,
-                z: currC.z + b.dZ,
-              };
-            }
-            visited.add(b.toId);
-            queue.push(b.toId);
-          } else if (b.toId === curr && !visited.has(b.fromId)) {
-            if (initialCoords[b.fromId].x === 0 && initialCoords[b.fromId].y === 0 && initialCoords[b.fromId].z === 0) {
-              initialCoords[b.fromId] = {
-                x: currC.x - b.dX,
-                y: currC.y - b.dY,
-                z: currC.z - b.dZ,
-              };
-            }
-            visited.add(b.fromId);
-            queue.push(b.fromId);
-          }
+    // Order baselines by quality (FIX > FLOAT, highest fixedAmbiguityPct, smallest variance trace)
+    const rankedBaselinesForSeed = [...workingBaselines]
+      .filter((b) => !b.excluded && b.fromId in inputStations && b.toId in inputStations)
+      .sort((a, b) => {
+        const fixA = a.solutionType === 'FIX' ? 1 : 0;
+        const fixB = b.solutionType === 'FIX' ? 1 : 0;
+        if (fixA !== fixB) return fixB - fixA;
+        const pctA = a.fixedAmbiguityPct ?? (fixA ? 80 : 20);
+        const pctB = b.fixedAmbiguityPct ?? (fixB ? 80 : 20);
+        if (pctA !== pctB) return pctB - pctA;
+        const varA = (a.qxx || 1e-4) + (a.qyy || 1e-4) + (a.qzz || 1e-4);
+        const varB = (b.qxx || 1e-4) + (b.qyy || 1e-4) + (b.qzz || 1e-4);
+        return varA - varB;
+      });
+
+    const seedQueue: string[] = anchorIds.length > 0 ? [...anchorIds] : [fallbackSeed!];
+    const seededSet = new Set<string>(seedQueue);
+
+    while (seedQueue.length > 0) {
+      const curr = seedQueue.shift()!;
+      const currC = initialCoords[curr];
+      for (const b of rankedBaselinesForSeed) {
+        if (b.fromId === curr && !seededSet.has(b.toId)) {
+          initialCoords[b.toId] = {
+            x: currC.x + b.dX,
+            y: currC.y + b.dY,
+            z: currC.z + b.dZ,
+          };
+          seededSet.add(b.toId);
+          seedQueue.push(b.toId);
+        } else if (b.toId === curr && !seededSet.has(b.fromId)) {
+          initialCoords[b.fromId] = {
+            x: currC.x - b.dX,
+            y: currC.y - b.dY,
+            z: currC.z - b.dZ,
+          };
+          seededSet.add(b.fromId);
+          seedQueue.push(b.fromId);
         }
       }
     }
 
+    let currentGeo: Record<string, { lat: number; lon: number; h: number }> = {};
     let currentCoords: Record<string, { x: number; y: number; z: number }> = {};
     let iterations = 0;
     let outlierIterations = 0;
     let maxDisplacementMm = 0;
-    let normalInv: number[][] | null = null;
-    let lastNormalN: number[][] | null = null;
-    let finalResiduals: number[] = [];
+
+    let normalPlaneInv: number[][] | null = null;
+    let normalHeightInv: number[][] | null = null;
+    let lastDesignPlaneA: number[][] = [];
+    let lastDesignHeightA: number[][] = [];
+
+    let vPvPlane = 0;
+    let vPvHeight = 0;
     let vPv = 0;
+    let uwePlane = 1.0;
+    let uweHeight = 1.0;
     let sigma0Aposteriori = 1.0;
-    let sigma0Sq = 1.0;
+
+    let dofPlane = 0;
+    let dofHeight = 0;
     let dof = 0;
-    let effectiveDof = 1;
     let numObs = 0;
+    let numPlaneObs = 0;
+    let numHeightObs = 0;
+
+    let planeBounds = computeUweAndChiBounds(1, 0.95);
+    let heightBounds = computeUweAndChiBounds(1, 0.95);
+    let totalBounds = computeUweAndChiBounds(1, 0.95);
+    let planeChiPassed = false;
+    let heightChiPassed = false;
     let chiPassed = false;
-    let chiLower = 0;
-    let chiUpper = 1e9;
-    let totalRedundancySum = 0;
-    let nonZeroACount = 0;
+
+    let totalRedundancyPlaneSum = 0;
+    let totalRedundancyHeightSum = 0;
     let outliers: string[] = [];
     let activeBaselines: BaselineVector[] = [];
-    const baselineEvalMap = new Map<
-      string,
-      {
-        vX_mm: number;
-        vY_mm: number;
-        vZ_mm: number;
-        spatialV_mm: number;
-        maxW: number;
-        r_k: number;
-        isOutlier: boolean;
-      }
-    >();
-    let lastDesignA: number[][] = [];
 
-    // Outlier screening loop (Baarda Data Snooping & iterative re-weighting)
+    interface BaselineEvalRecord {
+      vX_mm: number;
+      vY_mm: number;
+      vZ_mm: number;
+      vN_mm: number;
+      vE_mm: number;
+      vHt_mm: number;
+      spatialV_mm: number;
+      wPlane: number;
+      wHeight: number;
+      maxW: number;
+      rPlane: number;
+      rHeight: number;
+      rTotal: number;
+      isOutlier: boolean;
+    }
+    const baselineEvalMap = new Map<string, BaselineEvalRecord>();
+
+    // 2. Outlier Screening Loop (Baarda Data Snooping over separated Plane + Height systems)
     for (let outlierPass = 0; outlierPass <= maxOutlierPasses; outlierPass++) {
       activeBaselines = workingBaselines.filter(
         (b) => !b.excluded && b.fromId in inputStations && b.toId in inputStations
@@ -2196,30 +2368,40 @@ export function perform3DNetworkAdjustment(
 
       if (!checkNetworkConnectivity(stationKeys, activeBaselines)) {
         if (outlierPass === 0) {
-          console.warn(`Disconnected baseline network.`);
+          console.warn('Disconnected baseline network.');
           return null;
         }
         break;
       }
 
-      numObs = 3 * activeBaselines.length;
-      dof = numObs - (numUnknowns - 3);
-      effectiveDof = Math.max(1, dof);
+      const m = activeBaselines.length;
+      numPlaneObs = 2 * m;
+      numHeightObs = m;
+      numObs = 3 * m;
+
+      dofPlane = numPlaneObs - (numPlaneUnknowns - 2);
+      dofHeight = numHeightObs - (numHeightUnknowns - 1);
+      dof = dofPlane + dofHeight; // = 3*m - (3*n - 3)
       if (dof < 1 && outlierPass > 0) {
         break;
       }
 
-      // Reset coordinates to initialCoords for clean convergence
+      // Reset coordinates to pre-aligned initialCoords for clean convergence
       currentCoords = {};
+      currentGeo = {};
       for (const id of stationKeys) {
-        currentCoords[id] = { ...initialCoords[id] };
+        const ic = initialCoords[id];
+        currentCoords[id] = { x: ic.x, y: ic.y, z: ic.z };
+        currentGeo[id] = ecefToGeodetic(ic.x, ic.y, ic.z);
       }
 
-      const A: number[][] = Array.from({ length: numObs }, () => Array(numUnknowns).fill(0));
-      const l: number[] = Array(numObs).fill(0);
-      const P_blocks: Array<[[number, number, number], [number, number, number], [number, number, number]]> = [];
-
-      for (let k = 0; k < activeBaselines.length; k++) {
+      // Precompute scaled baseline ECEF covariances Q_XYZ
+      const Q_xyz_blocks: Array<[
+        [number, number, number],
+        [number, number, number],
+        [number, number, number]
+      ]> = [];
+      for (let k = 0; k < m; k++) {
         const b = activeBaselines[k];
         let qxx = b.qxx && !isNaN(b.qxx) ? b.qxx : 1e-5;
         let qyy = b.qyy && !isNaN(b.qyy) ? b.qyy : 1e-5;
@@ -2228,7 +2410,6 @@ export function perform3DNetworkAdjustment(
         let qyz = b.qyz && !isNaN(b.qyz) ? b.qyz : 0;
         let qzx = b.qzx && !isNaN(b.qzx) ? b.qzx : 0;
 
-        // Downweight baselines whose fixed ambiguity percentage is < 50%
         if (b.fixedAmbiguityPct !== undefined && b.fixedAmbiguityPct < 50) {
           const covScale = Math.min(16.0, Math.max(4.0, Math.pow(50.0 / Math.max(10.0, b.fixedAmbiguityPct), 2)));
           qxx *= covScale;
@@ -2242,260 +2423,441 @@ export function perform3DNetworkAdjustment(
           b.lowAmbiguityDownweighted = false;
         }
 
-        P_blocks.push(
-          invert3x3([
-            [qxx, qxy, qzx],
-            [qxy, qyy, qyz],
-            [qzx, qyz, qzz],
-          ])
-        );
+        Q_xyz_blocks.push([
+          [qxx, qxy, qzx],
+          [qxy, qyy, qyz],
+          [qzx, qyz, qzz],
+        ]);
       }
 
       const gWeight = 1.0 / Math.sqrt(nStn);
-      const dimBordered = numUnknowns + 3;
+      const dimPlaneBordered = numPlaneUnknowns + 2;
+      const dimHeightBordered = numHeightUnknowns + 1;
 
-      // Iterative Gauss-Markov Inner-Constraint Solver
-      for (let iter = 0; iter < 4; iter++) {
+      const R_baselines: Array<[
+        [number, number, number],
+        [number, number, number],
+        [number, number, number]
+      ]> = new Array(m);
+      const Q_EN_blocks: Array<[[number, number], [number, number]]> = new Array(m);
+      const P_EN_blocks: Array<[[number, number], [number, number]]> = new Array(m);
+      const q_HH_vals: number[] = new Array(m);
+      const P_HH_vals: number[] = new Array(m);
+
+      // Alternating 1D Height + 2D Plane Inner-Constraint Gauss-Markov Iterations
+      for (let iter = 0; iter < 5; iter++) {
         iterations++;
 
-        for (let r = 0; r < numObs; r++) {
-          l[r] = 0;
-          for (let c = 0; c < numUnknowns; c++) {
-            A[r][c] = 0;
+        // Build per-baseline midpoint ENU rotations & separated covariances
+        const stnR: Record<string, [[number, number, number], [number, number, number], [number, number, number]]> = {};
+        for (const id of stationKeys) {
+          stnR[id] = buildEcefToEnuMatrix(currentGeo[id].lat, currentGeo[id].lon);
+        }
+
+        for (let k = 0; k < m; k++) {
+          const b = activeBaselines[k];
+          const cFrom = currentCoords[b.fromId];
+          const cTo = currentCoords[b.toId];
+          const midGeo = ecefToGeodetic(
+            0.5 * (cFrom.x + cTo.x),
+            0.5 * (cFrom.y + cTo.y),
+            0.5 * (cFrom.z + cTo.z)
+          );
+          const Rk = buildEcefToEnuMatrix(midGeo.lat, midGeo.lon);
+          R_baselines[k] = Rk;
+
+          const Qxyz = Q_xyz_blocks[k];
+          const temp: number[][] = [
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+          ];
+          for (let r = 0; r < 3; r++) {
+            for (let c = 0; c < 3; c++) {
+              temp[r][c] = Rk[r][0] * Qxyz[0][c] + Rk[r][1] * Qxyz[1][c] + Rk[r][2] * Qxyz[2][c];
+            }
+          }
+          const Qenh: number[][] = [
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+          ];
+          for (let r = 0; r < 3; r++) {
+            for (let c = 0; c < 3; c++) {
+              Qenh[r][c] = temp[r][0] * Rk[c][0] + temp[r][1] * Rk[c][1] + temp[r][2] * Rk[c][2];
+            }
+          }
+
+          const qEN: [[number, number], [number, number]] = [
+            [Math.max(1e-10, Qenh[0][0]), 0.5 * (Qenh[0][1] + Qenh[1][0])],
+            [0.5 * (Qenh[0][1] + Qenh[1][0]), Math.max(1e-10, Qenh[1][1])],
+          ];
+          Q_EN_blocks[k] = qEN;
+          P_EN_blocks[k] = invert2x2(qEN);
+
+          const qHH = Math.max(1e-10, Qenh[2][2]);
+          q_HH_vals[k] = qHH;
+          P_HH_vals[k] = 1.0 / qHH;
+        }
+
+        // --- STEP A: 1D HEIGHT INNER-CONSTRAINT ADJUSTMENT ---
+        const AH: number[][] = Array.from({ length: numHeightObs }, () => Array(numHeightUnknowns).fill(0));
+        const wH: number[] = Array(numHeightObs).fill(0);
+
+        for (let k = 0; k < m; k++) {
+          const b = activeBaselines[k];
+          const cFrom = currentCoords[b.fromId];
+          const cTo = currentCoords[b.toId];
+          const Rk = R_baselines[k];
+          const uFrom = unknownIndexMap[b.fromId];
+          const uTo = unknownIndexMap[b.toId];
+          const Rfrom = stnR[b.fromId];
+          const Rto = stnR[b.toId];
+
+          const dxMis = b.dX - (cTo.x - cFrom.x);
+          const dyMis = b.dY - (cTo.y - cFrom.y);
+          const dzMis = b.dZ - (cTo.z - cFrom.z);
+          wH[k] = Rk[2][0] * dxMis + Rk[2][1] * dyMis + Rk[2][2] * dzMis;
+
+          // Up unit vector at station is R_stn[2][0..2]
+          const cFromUp = -(Rk[2][0] * Rfrom[2][0] + Rk[2][1] * Rfrom[2][1] + Rk[2][2] * Rfrom[2][2]);
+          const cToUp = Rk[2][0] * Rto[2][0] + Rk[2][1] * Rto[2][1] + Rk[2][2] * Rto[2][2];
+
+          AH[k][uFrom] = cFromUp;
+          AH[k][uTo] = cToUp;
+        }
+        lastDesignHeightA = AH;
+
+        const NH: number[][] = Array.from({ length: numHeightUnknowns }, () => Array(numHeightUnknowns).fill(0));
+        const uVecH: number[] = Array(numHeightUnknowns).fill(0);
+
+        for (let k = 0; k < m; k++) {
+          const pk = P_HH_vals[k];
+          const uFrom = unknownIndexMap[activeBaselines[k].fromId];
+          const uTo = unknownIndexMap[activeBaselines[k].toId];
+          const aF = AH[k][uFrom];
+          const aT = AH[k][uTo];
+          const wk = wH[k];
+
+          uVecH[uFrom] += aF * pk * wk;
+          uVecH[uTo] += aT * pk * wk;
+
+          NH[uFrom][uFrom] += aF * pk * aF;
+          NH[uFrom][uTo] += aF * pk * aT;
+          NH[uTo][uFrom] += aT * pk * aF;
+          NH[uTo][uTo] += aT * pk * aT;
+        }
+
+        let diagSumH = 0;
+        for (let i = 0; i < numHeightUnknowns; i++) diagSumH += Math.abs(NH[i][i]);
+        const gScaleH = Math.sqrt(Math.max(1.0, diagSumH / Math.max(1, numHeightUnknowns)));
+        const gEntryH = gWeight * gScaleH;
+
+        const borderedH: number[][] = Array.from({ length: dimHeightBordered }, () =>
+          Array(dimHeightBordered).fill(0)
+        );
+        for (let r = 0; r < numHeightUnknowns; r++) {
+          for (let c = 0; c < numHeightUnknowns; c++) {
+            borderedH[r][c] = NH[r][c];
+          }
+          borderedH[r][numHeightUnknowns] = gEntryH;
+          borderedH[numHeightUnknowns][r] = gEntryH;
+        }
+
+        const borderedHInv = invertMatrixGaussJordan(borderedH);
+        if (!borderedHInv) return null;
+
+        normalHeightInv = Array.from({ length: numHeightUnknowns }, (_, r) =>
+          borderedHInv[r].slice(0, numHeightUnknowns)
+        );
+
+        const dh_hat: number[] = Array(numHeightUnknowns).fill(0);
+        for (let r = 0; r < numHeightUnknowns; r++) {
+          for (let c = 0; c < numHeightUnknowns; c++) {
+            dh_hat[r] += normalHeightInv[r][c] * uVecH[c];
           }
         }
 
-        for (let k = 0; k < activeBaselines.length; k++) {
-          const b = activeBaselines[k];
-          const rowStart = 3 * k;
-
-          const fromCoord = currentCoords[b.fromId];
-          const toCoord = currentCoords[b.toId];
-          if (!fromCoord || !toCoord) continue;
-
-          l[rowStart] = b.dX - (toCoord.x - fromCoord.x);
-          l[rowStart + 1] = b.dY - (toCoord.y - fromCoord.y);
-          l[rowStart + 2] = b.dZ - (toCoord.z - fromCoord.z);
-
-          const uFrom = unknownIndexMap[b.fromId];
-          const colFrom = 3 * uFrom;
-          A[rowStart][colFrom] = -1.0;
-          A[rowStart + 1][colFrom + 1] = -1.0;
-          A[rowStart + 2][colFrom + 2] = -1.0;
-
-          const uTo = unknownIndexMap[b.toId];
-          const colTo = 3 * uTo;
-          A[rowStart][colTo] = 1.0;
-          A[rowStart + 1][colTo + 1] = 1.0;
-          A[rowStart + 2][colTo + 2] = 1.0;
+        let stepMaxH_mm = 0;
+        for (let i = 0; i < nStn; i++) {
+          const stId = unknownStationIds[i];
+          const dh = dh_hat[i];
+          currentGeo[stId].h += dh;
+          currentCoords[stId] = geodeticToEcef(
+            currentGeo[stId].lat,
+            currentGeo[stId].lon,
+            currentGeo[stId].h
+          );
+          const absMm = Math.abs(dh) * 1000.0;
+          if (absMm > stepMaxH_mm) stepMaxH_mm = absMm;
         }
-        lastDesignA = A;
 
-        // N = A^T P A, u = A^T P l
-        const N: number[][] = Array.from({ length: numUnknowns }, () => Array(numUnknowns).fill(0));
-        const uVec: number[] = Array(numUnknowns).fill(0);
+        // --- STEP B: 2D PLANE INNER-CONSTRAINT ADJUSTMENT ---
+        const AP: number[][] = Array.from({ length: numPlaneObs }, () => Array(numPlaneUnknowns).fill(0));
+        const wP: number[] = Array(numPlaneObs).fill(0);
 
-        for (let k = 0; k < activeBaselines.length; k++) {
-          const rowStart = 3 * k;
-          const P_k = P_blocks[k];
-          const l_k = [l[rowStart], l[rowStart + 1], l[rowStart + 2]];
+        for (let k = 0; k < m; k++) {
+          const b = activeBaselines[k];
+          const cFrom = currentCoords[b.fromId];
+          const cTo = currentCoords[b.toId];
+          const Rk = R_baselines[k];
+          const uFrom = unknownIndexMap[b.fromId];
+          const uTo = unknownIndexMap[b.toId];
+          const Rfrom = stnR[b.fromId];
+          const Rto = stnR[b.toId];
 
-          const Pl_k = [
-            P_k[0][0] * l_k[0] + P_k[0][1] * l_k[1] + P_k[0][2] * l_k[2],
-            P_k[1][0] * l_k[0] + P_k[1][1] * l_k[1] + P_k[1][2] * l_k[2],
-            P_k[2][0] * l_k[0] + P_k[2][1] * l_k[1] + P_k[2][2] * l_k[2],
-          ];
+          const dxMis = b.dX - (cTo.x - cFrom.x);
+          const dyMis = b.dY - (cTo.y - cFrom.y);
+          const dzMis = b.dZ - (cTo.z - cFrom.z);
 
-          for (let c = 0; c < numUnknowns; c++) {
-            const A_kc0 = A[rowStart][c];
-            const A_kc1 = A[rowStart + 1][c];
-            const A_kc2 = A[rowStart + 2][c];
-            if (A_kc0 === 0 && A_kc1 === 0 && A_kc2 === 0) continue;
+          const rowStart = 2 * k;
+          wP[rowStart] = Rk[0][0] * dxMis + Rk[0][1] * dyMis + Rk[0][2] * dzMis;
+          wP[rowStart + 1] = Rk[1][0] * dxMis + Rk[1][1] * dyMis + Rk[1][2] * dzMis;
 
-            uVec[c] += A_kc0 * Pl_k[0] + A_kc1 * Pl_k[1] + A_kc2 * Pl_k[2];
+          const colFrom = 2 * uFrom;
+          const colTo = 2 * uTo;
 
-            const PA0 = P_k[0][0] * A_kc0 + P_k[0][1] * A_kc1 + P_k[0][2] * A_kc2;
-            const PA1 = P_k[1][0] * A_kc0 + P_k[1][1] * A_kc1 + P_k[1][2] * A_kc2;
-            const PA2 = P_k[2][0] * A_kc0 + P_k[2][1] * A_kc1 + P_k[2][2] * A_kc2;
-
-            for (let c2 = 0; c2 < numUnknowns; c2++) {
-              const A_k20 = A[rowStart][c2];
-              const A_k21 = A[rowStart + 1][c2];
-              const A_k22 = A[rowStart + 2][c2];
-              if (A_k20 === 0 && A_k21 === 0 && A_k22 === 0) continue;
-
-              N[c2][c] += A_k20 * PA0 + A_k21 * PA1 + A_k22 * PA2;
+          // Rk[0..1] * (Rfrom^T)[*, 0..1]  (since R_stn rows are East=0, North=1)
+          for (let r = 0; r < 2; r++) {
+            for (let c = 0; c < 2; c++) {
+              const jFrom = -(Rk[r][0] * Rfrom[c][0] + Rk[r][1] * Rfrom[c][1] + Rk[r][2] * Rfrom[c][2]);
+              const jTo = Rk[r][0] * Rto[c][0] + Rk[r][1] * Rto[c][1] + Rk[r][2] * Rto[c][2];
+              AP[rowStart + r][colFrom + c] = jFrom;
+              AP[rowStart + r][colTo + c] = jTo;
             }
           }
         }
-        lastNormalN = N;
+        lastDesignPlaneA = AP;
 
-        // Bordered Inner-Constraint System
-        let diagSum = 0;
-        for (let i = 0; i < numUnknowns; i++) diagSum += Math.abs(N[i][i]);
-        const gScale = Math.sqrt(Math.max(1.0, diagSum / Math.max(1, numUnknowns)));
-        const gEntry = gWeight * gScale;
+        const NP: number[][] = Array.from({ length: numPlaneUnknowns }, () => Array(numPlaneUnknowns).fill(0));
+        const uVecP: number[] = Array(numPlaneUnknowns).fill(0);
 
-        const bordered: number[][] = Array.from({ length: dimBordered }, () =>
-          Array(dimBordered).fill(0)
+        for (let k = 0; k < m; k++) {
+          const rowStart = 2 * k;
+          const Pk = P_EN_blocks[k];
+          const w0 = wP[rowStart];
+          const w1 = wP[rowStart + 1];
+          const Pw0 = Pk[0][0] * w0 + Pk[0][1] * w1;
+          const Pw1 = Pk[1][0] * w0 + Pk[1][1] * w1;
+
+          const b = activeBaselines[k];
+          const activeCols = [
+            2 * unknownIndexMap[b.fromId],
+            2 * unknownIndexMap[b.fromId] + 1,
+            2 * unknownIndexMap[b.toId],
+            2 * unknownIndexMap[b.toId] + 1,
+          ];
+
+          for (const c1 of activeCols) {
+            const A0 = AP[rowStart][c1];
+            const A1 = AP[rowStart + 1][c1];
+            uVecP[c1] += A0 * Pw0 + A1 * Pw1;
+            const PA0 = Pk[0][0] * A0 + Pk[0][1] * A1;
+            const PA1 = Pk[1][0] * A0 + Pk[1][1] * A1;
+
+            for (const c2 of activeCols) {
+              NP[c2][c1] += AP[rowStart][c2] * PA0 + AP[rowStart + 1][c2] * PA1;
+            }
+          }
+        }
+
+        let diagSumP = 0;
+        for (let i = 0; i < numPlaneUnknowns; i++) diagSumP += Math.abs(NP[i][i]);
+        const gScaleP = Math.sqrt(Math.max(1.0, diagSumP / Math.max(1, numPlaneUnknowns)));
+        const gEntryP = gWeight * gScaleP;
+
+        const borderedP: number[][] = Array.from({ length: dimPlaneBordered }, () =>
+          Array(dimPlaneBordered).fill(0)
         );
-        for (let r = 0; r < numUnknowns; r++) {
-          for (let c = 0; c < numUnknowns; c++) {
-            bordered[r][c] = N[r][c];
+        for (let r = 0; r < numPlaneUnknowns; r++) {
+          for (let c = 0; c < numPlaneUnknowns; c++) {
+            borderedP[r][c] = NP[r][c];
           }
         }
         for (let stIdx = 0; stIdx < nStn; stIdx++) {
-          const colBase = 3 * stIdx;
-          for (let axis = 0; axis < 3; axis++) {
-            bordered[colBase + axis][numUnknowns + axis] = gEntry;
-            bordered[numUnknowns + axis][colBase + axis] = gEntry;
-          }
+          const colBase = 2 * stIdx;
+          borderedP[colBase][numPlaneUnknowns] = gEntryP;
+          borderedP[numPlaneUnknowns][colBase] = gEntryP;
+          borderedP[colBase + 1][numPlaneUnknowns + 1] = gEntryP;
+          borderedP[numPlaneUnknowns + 1][colBase + 1] = gEntryP;
         }
 
-        const borderedInv = invertMatrixGaussJordan(bordered);
-        if (!borderedInv) return null;
+        const borderedPInv = invertMatrixGaussJordan(borderedP);
+        if (!borderedPInv) return null;
 
-        // Upper-left (numUnknowns x numUnknowns) block is exact Moore-Penrose pseudoinverse N+
-        normalInv = Array.from({ length: numUnknowns }, (_, r) =>
-          borderedInv[r].slice(0, numUnknowns)
+        normalPlaneInv = Array.from({ length: numPlaneUnknowns }, (_, r) =>
+          borderedPInv[r].slice(0, numPlaneUnknowns)
         );
 
-        const dx_hat: number[] = Array(numUnknowns).fill(0);
-        for (let r = 0; r < numUnknowns; r++) {
-          for (let c = 0; c < numUnknowns; c++) {
-            dx_hat[r] += normalInv[r][c] * uVec[c];
+        const dp_hat: number[] = Array(numPlaneUnknowns).fill(0);
+        for (let r = 0; r < numPlaneUnknowns; r++) {
+          for (let c = 0; c < numPlaneUnknowns; c++) {
+            dp_hat[r] += normalPlaneInv[r][c] * uVecP[c];
           }
         }
 
-        let stepMaxMm = 0;
+        let stepMaxP_mm = 0;
         for (let i = 0; i < nStn; i++) {
           const stId = unknownStationIds[i];
-          const colStart = 3 * i;
-          const dX = dx_hat[colStart];
-          const dY = dx_hat[colStart + 1];
-          const dZ = dx_hat[colStart + 2];
+          const dE = dp_hat[2 * i];
+          const dN = dp_hat[2 * i + 1];
 
-          currentCoords[stId].x += dX;
-          currentCoords[stId].y += dY;
-          currentCoords[stId].z += dZ;
+          const phi = degToRad(currentGeo[stId].lat);
+          const sPhi = Math.sin(phi);
+          const cPhi = Math.max(1e-8, Math.cos(phi));
+          const denomW = Math.sqrt(1.0 - GRS80.e2 * sPhi * sPhi);
+          const M_rad = (GRS80.a * (1.0 - GRS80.e2)) / Math.pow(denomW, 3);
+          const N_rad = GRS80.a / denomW;
 
-          const dispMm = Math.sqrt(dX * dX + dY * dY + dZ * dZ) * 1000.0;
-          if (dispMm > stepMaxMm) stepMaxMm = dispMm;
+          currentGeo[stId].lat += radToDeg(dN / (M_rad + currentGeo[stId].h));
+          currentGeo[stId].lon += radToDeg(dE / ((N_rad + currentGeo[stId].h) * cPhi));
+          currentCoords[stId] = geodeticToEcef(
+            currentGeo[stId].lat,
+            currentGeo[stId].lon,
+            currentGeo[stId].h
+          );
+
+          const dispMm = Math.hypot(dE, dN) * 1000.0;
+          if (dispMm > stepMaxP_mm) stepMaxP_mm = dispMm;
         }
 
-        maxDisplacementMm = stepMaxMm;
-        if (stepMaxMm < 0.05) break;
+        maxDisplacementMm = Math.max(stepMaxP_mm, stepMaxH_mm);
+        if (maxDisplacementMm < 0.02) break;
       }
 
-      // Calculate final residuals v = (X_to - X_from) - b_obs
-      finalResiduals = Array(numObs).fill(0);
-      vPv = 0;
-
-      for (let k = 0; k < activeBaselines.length; k++) {
-        const b = activeBaselines[k];
-        const rowStart = 3 * k;
-
-        const fromCoord = currentCoords[b.fromId];
-        const toCoord = currentCoords[b.toId];
-        if (!fromCoord || !toCoord) continue;
-
-        const vX = toCoord.x - fromCoord.x - b.dX;
-        const vY = toCoord.y - fromCoord.y - b.dY;
-        const vZ = toCoord.z - fromCoord.z - b.dZ;
-
-        finalResiduals[rowStart] = vX;
-        finalResiduals[rowStart + 1] = vY;
-        finalResiduals[rowStart + 2] = vZ;
-
-        const P_k = P_blocks[k];
-        const v_k = [vX, vY, vZ];
-        const Pv_k = [
-          P_k[0][0] * v_k[0] + P_k[0][1] * v_k[1] + P_k[0][2] * v_k[2],
-          P_k[1][0] * v_k[0] + P_k[1][1] * v_k[1] + P_k[1][2] * v_k[2],
-          P_k[2][0] * v_k[0] + P_k[2][1] * v_k[1] + P_k[2][2] * v_k[2],
-        ];
-
-        vPv += v_k[0] * Pv_k[0] + v_k[1] * Pv_k[1] + v_k[2] * Pv_k[2];
-      }
-
-      sigma0Aposteriori = dof > 0 ? Math.sqrt(Math.max(1e-12, vPv / dof)) : 1.0;
-      sigma0Sq = sigma0Aposteriori * sigma0Aposteriori;
-
-      // Global Model Chi-Square Test (95% confidence)
-      chiLower = dof > 0
-        ? Math.max(0.01, effectiveDof * Math.pow(1 - 2 / (9 * effectiveDof) - 1.96 * Math.sqrt(2 / (9 * effectiveDof)), 3))
-        : 0;
-      chiUpper = dof > 0
-        ? effectiveDof * Math.pow(1 - 2 / (9 * effectiveDof) + 1.96 * Math.sqrt(2 / (9 * effectiveDof)), 3)
-        : 1e9;
-      chiPassed = dof > 0 && vPv >= chiLower && vPv <= chiUpper;
-
+      // 3. Compute Final Residuals, Plane UWE, Height UWE, Chi-Square Bounds & Separate Baarda w-Tests
+      vPvPlane = 0;
+      vPvHeight = 0;
       outliers = [];
-      totalRedundancySum = 0;
+      totalRedundancyPlaneSum = 0;
+      totalRedundancyHeightSum = 0;
       baselineEvalMap.clear();
+
+      const tempResiduals: Array<{
+        vX: number;
+        vY: number;
+        vZ: number;
+        vE: number;
+        vN: number;
+        vHt: number;
+      }> = [];
+
+      for (let k = 0; k < m; k++) {
+        const b = activeBaselines[k];
+        const cFrom = currentCoords[b.fromId];
+        const cTo = currentCoords[b.toId];
+        const Rk = R_baselines[k];
+
+        const vX = cTo.x - cFrom.x - b.dX;
+        const vY = cTo.y - cFrom.y - b.dY;
+        const vZ = cTo.z - cFrom.z - b.dZ;
+
+        const vE = Rk[0][0] * vX + Rk[0][1] * vY + Rk[0][2] * vZ;
+        const vN = Rk[1][0] * vX + Rk[1][1] * vY + Rk[1][2] * vZ;
+        const vHt = Rk[2][0] * vX + Rk[2][1] * vY + Rk[2][2] * vZ;
+
+        tempResiduals.push({ vX, vY, vZ, vE, vN, vHt });
+
+        const Pk = P_EN_blocks[k];
+        vPvPlane +=
+          vE * (Pk[0][0] * vE + Pk[0][1] * vN) +
+          vN * (Pk[1][0] * vE + Pk[1][1] * vN);
+        vPvHeight += vHt * vHt * P_HH_vals[k];
+      }
+
+      vPv = vPvPlane + vPvHeight;
+      uwePlane = dofPlane > 0 ? Math.sqrt(Math.max(1e-12, vPvPlane / dofPlane)) : 1.0;
+      uweHeight = dofHeight > 0 ? Math.sqrt(Math.max(1e-12, vPvHeight / dofHeight)) : 1.0;
+      sigma0Aposteriori = dof > 0 ? Math.sqrt(Math.max(1e-12, vPv / dof)) : 1.0;
+
+      planeBounds = computeUweAndChiBounds(dofPlane, 0.95);
+      heightBounds = computeUweAndChiBounds(dofHeight, 0.95);
+      totalBounds = computeUweAndChiBounds(dof, 0.95);
+
+      planeChiPassed = dofPlane > 0 && uwePlane >= planeBounds.uweLower && uwePlane <= planeBounds.uweUpper;
+      heightChiPassed = dofHeight > 0 && uweHeight >= heightBounds.uweLower && uweHeight <= heightBounds.uweUpper;
+      chiPassed = dof > 0 && vPv >= totalBounds.chiLower && vPv <= totalBounds.chiUpper;
 
       let worstBaseline: BaselineVector | null = null;
       let worstW = 0;
       let worstSpatialV = 0;
 
-      for (let k = 0; k < activeBaselines.length; k++) {
+      for (let k = 0; k < m; k++) {
         const b = activeBaselines[k];
-        const rowStart = 3 * k;
-        const vX = finalResiduals[rowStart];
-        const vY = finalResiduals[rowStart + 1];
-        const vZ = finalResiduals[rowStart + 2];
-
-        const vX_mm = vX * 1000.0;
-        const vY_mm = vY * 1000.0;
-        const vZ_mm = vZ * 1000.0;
-        const spatialV_mm = Math.sqrt(vX_mm * vX_mm + vY_mm * vY_mm + vZ_mm * vZ_mm);
-
+        const res = tempResiduals[k];
         const uFrom = unknownIndexMap[b.fromId];
         const uTo = unknownIndexMap[b.toId];
 
-        const ACAT: number[][] = [
-          [0, 0, 0],
-          [0, 0, 0],
-          [0, 0, 0],
+        // Plane residual cofactor Q_vv,EN = Q_EN - A_P,k N_P+ A_P,k^T
+        const rowStartP = 2 * k;
+        const activeColsP = [2 * uFrom, 2 * uFrom + 1, 2 * uTo, 2 * uTo + 1];
+        const ACAT_P: [[number, number], [number, number]] = [
+          [0, 0],
+          [0, 0],
         ];
-
-        if (normalInv) {
-          for (let r = 0; r < 3; r++) {
-            for (let c = 0; c < 3; c++) {
-              ACAT[r][c] =
-                normalInv[3 * uTo + r][3 * uTo + c] +
-                normalInv[3 * uFrom + r][3 * uFrom + c] -
-                normalInv[3 * uTo + r][3 * uFrom + c] -
-                normalInv[3 * uFrom + r][3 * uTo + c];
+        if (normalPlaneInv) {
+          for (let r = 0; r < 2; r++) {
+            for (let c = 0; c < 2; c++) {
+              let sum = 0;
+              for (const ci of activeColsP) {
+                const ar = lastDesignPlaneA[rowStartP + r]?.[ci] ?? 0;
+                if (ar === 0) continue;
+                let inner = 0;
+                for (const cj of activeColsP) {
+                  const ac = lastDesignPlaneA[rowStartP + c]?.[cj] ?? 0;
+                  if (ac !== 0) inner += normalPlaneInv[ci][cj] * ac;
+                }
+                sum += ar * inner;
+              }
+              ACAT_P[r][c] = sum;
             }
           }
         }
 
-        const Q_k = [
-          [b.qxx || 1e-5, b.qxy || 0, b.qzx || 0],
-          [b.qxy || 0, b.qyy || 1e-5, b.qyz || 0],
-          [b.qzx || 0, b.qyz || 0, b.qzz || 1e-5],
-        ];
+        const QEN_k = Q_EN_blocks[k];
+        const PEN_k = P_EN_blocks[k];
+        const qvv_EE = Math.max(1e-12, QEN_k[0][0] - ACAT_P[0][0]);
+        const qvv_EN = QEN_k[0][1] - ACAT_P[0][1];
+        const qvv_NN = Math.max(1e-12, QEN_k[1][1] - ACAT_P[1][1]);
 
-        const qvv_X = Math.max(1e-12, Q_k[0][0] - ACAT[0][0]);
-        const qvv_Y = Math.max(1e-12, Q_k[1][1] - ACAT[1][1]);
-        const qvv_Z = Math.max(1e-12, Q_k[2][2] - ACAT[2][2]);
+        let rPlane =
+          (QEN_k[0][0] - ACAT_P[0][0]) * PEN_k[0][0] +
+          qvv_EN * PEN_k[1][0] +
+          qvv_EN * PEN_k[0][1] +
+          (QEN_k[1][1] - ACAT_P[1][1]) * PEN_k[1][1];
+        rPlane = Math.max(0, Math.min(2, rPlane));
+        totalRedundancyPlaneSum += rPlane;
 
-        const P_k = P_blocks[k];
-        let r_k = 0;
-        for (let i = 0; i < 3; i++) {
-          for (let j = 0; j < 3; j++) {
-            const qvv_ij = Q_k[i][j] - ACAT[i][j];
-            r_k += qvv_ij * P_k[j][i];
-          }
+        // Height residual cofactor q_vv,H = q_HH - A_H,k N_H+ A_H,k^T
+        let acat_H = 0;
+        if (normalHeightInv) {
+          const aF = lastDesignHeightA[k]?.[uFrom] ?? 0;
+          const aT = lastDesignHeightA[k]?.[uTo] ?? 0;
+          acat_H =
+            aF * aF * normalHeightInv[uFrom][uFrom] +
+            2 * aF * aT * normalHeightInv[uFrom][uTo] +
+            aT * aT * normalHeightInv[uTo][uTo];
         }
-        r_k = Math.max(0, Math.min(3, r_k));
-        totalRedundancySum += r_k;
+        const qvv_H = Math.max(1e-12, q_HH_vals[k] - acat_H);
+        const rHeight = Math.max(0, Math.min(1, qvv_H * P_HH_vals[k]));
+        totalRedundancyHeightSum += rHeight;
 
-        const wX = dof > 0 && qvv_X > 1e-11 ? Math.abs(vX) / (sigma0Aposteriori * Math.sqrt(qvv_X)) : 0;
-        const wY = dof > 0 && qvv_Y > 1e-11 ? Math.abs(vY) / (sigma0Aposteriori * Math.sqrt(qvv_Y)) : 0;
-        const wZ = dof > 0 && qvv_Z > 1e-11 ? Math.abs(vZ) / (sigma0Aposteriori * Math.sqrt(qvv_Z)) : 0;
-        const maxW = Math.max(wX, wY, wZ);
+        const rTotal = rPlane + rHeight;
+
+        // Textbook Baarda Data Snooping w-test uses a-priori sigma_0 = 1.0
+        const wE = dofPlane > 0 && qvv_EE > 1e-11 ? Math.abs(res.vE) / Math.sqrt(qvv_EE) : 0;
+        const wN = dofPlane > 0 && qvv_NN > 1e-11 ? Math.abs(res.vN) / Math.sqrt(qvv_NN) : 0;
+        const wPlane = Math.max(wE, wN);
+        const wHeight = dofHeight > 0 && qvv_H > 1e-11 ? Math.abs(res.vHt) / Math.sqrt(qvv_H) : 0;
+        const maxW = Math.max(wPlane, wHeight);
+
+        const vX_mm = res.vX * 1000.0;
+        const vY_mm = res.vY * 1000.0;
+        const vZ_mm = res.vZ * 1000.0;
+        const vE_mm = res.vE * 1000.0;
+        const vN_mm = res.vN * 1000.0;
+        const vHt_mm = res.vHt * 1000.0;
+        const spatialV_mm = Math.sqrt(vX_mm * vX_mm + vY_mm * vY_mm + vZ_mm * vZ_mm);
 
         const isOutlier = maxW > wCrit;
         if (isOutlier) {
@@ -2511,17 +2873,23 @@ export function perform3DNetworkAdjustment(
           vX_mm,
           vY_mm,
           vZ_mm,
+          vN_mm,
+          vE_mm,
+          vHt_mm,
           spatialV_mm,
+          wPlane,
+          wHeight,
           maxW,
-          r_k,
+          rPlane,
+          rHeight,
+          rTotal,
           isOutlier,
         });
       }
 
-      // If autoExclude is enabled and outliers exist, exclude the worst one and iterate
       if (autoExclude && outliers.length > 0 && worstBaseline && outlierPass < maxOutlierPasses) {
         const candidateRemaining = activeBaselines.filter((b) => b.id !== worstBaseline!.id);
-        const candidateDof = 3 * candidateRemaining.length - (numUnknowns - 3);
+        const candidateDof = 3 * candidateRemaining.length - (numUnknownsTotal - 3);
 
         if (
           candidateRemaining.length >= 1 &&
@@ -2543,111 +2911,117 @@ export function perform3DNetworkAdjustment(
               spatialV: Math.round(worstSpatialV * 10) / 10,
             });
             outlierIterations++;
-            continue; // Re-adjust without the outlier baseline!
+            continue;
           }
         }
       }
 
-      // No more outliers to exclude or connectivity reached
       break;
     }
 
-    nonZeroACount = 0;
-    for (let r = 0; r < numObs; r++) {
-      for (let c = 0; c < numUnknowns; c++) {
-        if (lastDesignA[r] && lastDesignA[r][c] !== 0) nonZeroACount++;
+    // 4. Matrix Diagnostics (Separated Plane + Height & Aggregate)
+    let nonZeroPlaneA = 0;
+    for (let r = 0; r < numPlaneObs; r++) {
+      for (let c = 0; c < numPlaneUnknowns; c++) {
+        if (lastDesignPlaneA[r]?.[c] !== 0) nonZeroPlaneA++;
       }
     }
-    const totalElements = numObs * numUnknowns;
+    let nonZeroHeightA = 0;
+    for (let r = 0; r < numHeightObs; r++) {
+      for (let c = 0; c < numHeightUnknowns; c++) {
+        if (lastDesignHeightA[r]?.[c] !== 0) nonZeroHeightA++;
+      }
+    }
+    const nonZeroACount = nonZeroPlaneA + nonZeroHeightA;
+    const totalElements = numPlaneObs * numPlaneUnknowns + numHeightObs * numHeightUnknowns;
     const sparsityPercent = totalElements > 0 ? (1 - nonZeroACount / totalElements) * 100 : 0;
 
-    let maxDiag = 0;
-    let minDiag = Infinity;
+    let maxDiagP = 0;
+    let minDiagP = Infinity;
     let maxCorrelation = 0;
-    if (normalInv) {
-      for (let i = 0; i < numUnknowns; i++) {
-        const diag = Math.abs(normalInv[i][i]);
-        if (diag > maxDiag) maxDiag = diag;
-        if (diag < minDiag && diag > 1e-15) minDiag = diag;
-        for (let j = i + 1; j < numUnknowns; j++) {
-          const denom = Math.sqrt(Math.max(1e-24, normalInv[i][i] * normalInv[j][j]));
-          const corr = Math.abs(normalInv[i][j]) / denom;
+    if (normalPlaneInv) {
+      for (let i = 0; i < numPlaneUnknowns; i++) {
+        const diag = Math.abs(normalPlaneInv[i][i]);
+        if (diag > maxDiagP) maxDiagP = diag;
+        if (diag < minDiagP && diag > 1e-15) minDiagP = diag;
+        for (let j = i + 1; j < numPlaneUnknowns; j++) {
+          const denom = Math.sqrt(Math.max(1e-24, normalPlaneInv[i][i] * normalPlaneInv[j][j]));
+          const corr = Math.abs(normalPlaneInv[i][j]) / denom;
           if (corr > maxCorrelation && isFinite(corr)) maxCorrelation = corr;
         }
       }
     }
-    void lastNormalN;
-    const conditionNumberN = minDiag > 0 && isFinite(minDiag) ? maxDiag / minDiag : 1.0;
-    const averageRedundancy = activeBaselines.length > 0 ? totalRedundancySum / (activeBaselines.length * 3) : 0;
 
-    // Determine mean observation epoch (pure free network adjustment at observation epoch)
+    let maxDiagH = 0;
+    let minDiagH = Infinity;
+    if (normalHeightInv) {
+      for (let i = 0; i < numHeightUnknowns; i++) {
+        const diag = Math.abs(normalHeightInv[i][i]);
+        if (diag > maxDiagH) maxDiagH = diag;
+        if (diag < minDiagH && diag > 1e-15) minDiagH = diag;
+      }
+    }
+
+    const condPlane = minDiagP > 0 && isFinite(minDiagP) ? maxDiagP / minDiagP : 1.0;
+    const condHeight = minDiagH > 0 && isFinite(minDiagH) ? maxDiagH / minDiagH : 1.0;
+    const conditionNumberN = Math.max(condPlane, condHeight);
+    const averageRedundancy =
+      activeBaselines.length > 0
+        ? (totalRedundancyPlaneSum + totalRedundancyHeightSum) / (activeBaselines.length * 3)
+        : 0;
+
     const obsEpochs = stationKeys.map((id) => getStationObservationEpochDecimal(inputStations[id]));
     const meanObsEpoch = obsEpochs.length > 0 ? obsEpochs.reduce((a, b) => a + b, 0) / obsEpochs.length : 2025.0;
 
-    // Parameter Covariance Matrix Sigma_xx = sigma0^2 * N+ for ALL stations
+    // 5. Compute Station Adjusted Coordinates, Plane+Height Covariance, Error Ellipses & Ground/ARP/APC Heights
     const adjustedStations: Record<string, Station> = {};
+    const uwePlaneSq = uwePlane * uwePlane;
+    const uweHeightSq = uweHeight * uweHeight;
 
     for (const id of stationKeys) {
       const origSt = inputStations[id];
       const obsCoord = currentCoords[id];
+      const geo = currentGeo[id];
       const finalX = obsCoord.x;
       const finalY = obsCoord.y;
       const finalZ = obsCoord.z;
 
-      const geo = ecefToGeodetic(finalX, finalY, finalZ);
       const tm = geodeticToTM(geo.lat, geo.lon, config.dom);
-
       const uIdx = unknownIndexMap[id];
-      const colStart = 3 * uIdx;
 
-      const varX = normalInv ? sigma0Sq * normalInv[colStart][colStart] : 0;
-      const varY = normalInv ? sigma0Sq * normalInv[colStart + 1][colStart + 1] : 0;
-      const varZ = normalInv ? sigma0Sq * normalInv[colStart + 2][colStart + 2] : 0;
-      const covXY = normalInv ? sigma0Sq * normalInv[colStart][colStart + 1] : 0;
-      const covYZ = normalInv ? sigma0Sq * normalInv[colStart + 1][colStart + 2] : 0;
-      const covZX = normalInv ? sigma0Sq * normalInv[colStart + 2][colStart] : 0;
+      const varE = normalPlaneInv ? Math.max(1e-12, uwePlaneSq * Math.abs(normalPlaneInv[2 * uIdx][2 * uIdx])) : 1e-6;
+      const varN = normalPlaneInv
+        ? Math.max(1e-12, uwePlaneSq * Math.abs(normalPlaneInv[2 * uIdx + 1][2 * uIdx + 1]))
+        : 1e-6;
+      const covEN = normalPlaneInv ? uwePlaneSq * normalPlaneInv[2 * uIdx][2 * uIdx + 1] : 0;
+      const varU = normalHeightInv ? Math.max(1e-12, uweHeightSq * Math.abs(normalHeightInv[uIdx][uIdx])) : 1e-6;
 
-      const sigmaX_mm = Math.sqrt(Math.max(1e-12, Math.abs(varX))) * 1000.0;
-      const sigmaY_mm = Math.sqrt(Math.max(1e-12, Math.abs(varY))) * 1000.0;
-      const sigmaZ_mm = Math.sqrt(Math.max(1e-12, Math.abs(varZ))) * 1000.0;
-
-      const phi = degToRad(geo.lat);
-      const lam = degToRad(geo.lon);
-      const sPhi = Math.sin(phi);
-      const cPhi = Math.cos(phi);
-      const sLam = Math.sin(lam);
-      const cLam = Math.cos(lam);
-
-      const R = [
-        [-sLam, cLam, 0],
-        [-sPhi * cLam, -sPhi * sLam, cPhi],
-        [cPhi * cLam, cPhi * sLam, sPhi],
+      // Transform Sigma_ENH back to ECEF Sigma_XYZ = R^T * Sigma_ENH * R
+      const R = buildEcefToEnuMatrix(geo.lat, geo.lon);
+      const covENH = [
+        [varE, covEN, 0],
+        [covEN, varN, 0],
+        [0, 0, varU],
       ];
+      const varX =
+        R[0][0] * R[0][0] * covENH[0][0] +
+        2 * R[0][0] * R[1][0] * covENH[0][1] +
+        R[1][0] * R[1][0] * covENH[1][1] +
+        R[2][0] * R[2][0] * covENH[2][2];
+      const varY =
+        R[0][1] * R[0][1] * covENH[0][0] +
+        2 * R[0][1] * R[1][1] * covENH[0][1] +
+        R[1][1] * R[1][1] * covENH[1][1] +
+        R[2][1] * R[2][1] * covENH[2][2];
+      const varZ =
+        R[0][2] * R[0][2] * covENH[0][0] +
+        2 * R[0][2] * R[1][2] * covENH[0][1] +
+        R[1][2] * R[1][2] * covENH[1][1] +
+        R[2][2] * R[2][2] * covENH[2][2];
 
-      const covXYZ = [
-        [varX, covXY, covZX],
-        [covXY, varY, covYZ],
-        [covZX, covYZ, varZ],
-      ];
-
-      const temp: number[][] = Array.from({ length: 3 }, () => Array(3).fill(0));
-      for (let r = 0; r < 3; r++) {
-        for (let c = 0; c < 3; c++) {
-          temp[r][c] = R[r][0] * covXYZ[0][c] + R[r][1] * covXYZ[1][c] + R[r][2] * covXYZ[2][c];
-        }
-      }
-
-      const covENU: number[][] = Array.from({ length: 3 }, () => Array(3).fill(0));
-      for (let r = 0; r < 3; r++) {
-        for (let c = 0; c < 3; c++) {
-          covENU[r][c] = temp[r][0] * R[c][0] + temp[r][1] * R[c][1] + temp[r][2] * R[c][2];
-        }
-      }
-
-      const varE = Math.max(1e-12, covENU[0][0]);
-      const varN = Math.max(1e-12, covENU[1][1]);
-      const covEN = covENU[0][1];
-      const varU = Math.max(1e-12, covENU[2][2]);
+      const sigmaX_mm = Math.sqrt(Math.max(1e-12, varX)) * 1000.0;
+      const sigmaY_mm = Math.sqrt(Math.max(1e-12, varY)) * 1000.0;
+      const sigmaZ_mm = Math.sqrt(Math.max(1e-12, varZ)) * 1000.0;
 
       const sigmaEast_mm = Math.sqrt(varE) * 1000.0;
       const sigmaNorth_mm = Math.sqrt(varN) * 1000.0;
@@ -2665,7 +3039,7 @@ export function perform3DNetworkAdjustment(
       const ellipseAzimuthGon = degToGon(radToDeg(thetaRad));
       const sigmaH_mm = Math.sqrt(varU) * 1.96 * 1000.0;
 
-      // AUSPOS-style 95% Positional Uncertainty (empirical duration & ambiguity scaling)
+      // AUSPOS-style 95% Positional Uncertainty
       const stDurationMin = getStationDurationMinutes(origSt);
       const connBaselines = activeBaselines.filter((b) => b.fromId === id || b.toId === id);
       const ambPcts = connBaselines
@@ -2678,14 +3052,15 @@ export function perform3DNetworkAdjustment(
 
       const puEast95Mm = Math.round(sigmaEast_mm * 1.96 * kEmp * 10) / 10;
       const puNorth95Mm = Math.round(sigmaNorth_mm * 1.96 * kEmp * 10) / 10;
-      const puHorizontal95Mm = Math.round((semiMajorM * 1000.0) * kEmp * 10) / 10;
+      const puHorizontal95Mm = Math.round(semiMajorM * 1000.0 * kEmp * 10) / 10;
       const puVertical95Mm = Math.round(sigmaUp_mm * 1.96 * kEmp * 10) / 10;
 
+      const isSlant = origSt.antenna?.heightType === 'slant';
       const apcCalc = calculateAntennaPhaseCenterHeight(
         origSt.antenna?.heightType || 'vertical',
         origSt.antenna?.measuredHeight || 0,
         origSt.antenna?.radius || 0.09,
-        origSt.antenna?.verticalOffset || 0,
+        isSlant ? (origSt.antenna?.verticalOffset || 0) : 0,
         origSt.antenna?.pcoL1?.u ?? 0,
         origSt.antenna?.pcoL2?.u ?? 0,
         'L3'
@@ -2733,9 +3108,16 @@ export function perform3DNetworkAdjustment(
           vX: evalData.vX_mm,
           vY: evalData.vY_mm,
           vZ: evalData.vZ_mm,
+          vN: evalData.vN_mm,
+          vE: evalData.vE_mm,
+          vHt: evalData.vHt_mm,
           spatialV: evalData.spatialV_mm,
           wTest: evalData.maxW,
-          redundancyNumber: evalData.r_k,
+          wPlane: evalData.wPlane,
+          wHeight: evalData.wHeight,
+          redundancyNumber: evalData.rTotal,
+          redundancyPlane: evalData.rPlane,
+          redundancyHeight: evalData.rHeight,
           isOutlier: evalData.isOutlier,
         };
       }
@@ -2743,7 +3125,7 @@ export function perform3DNetworkAdjustment(
         ...b,
         excluded: true,
         isOutlier: b.isOutlier || false,
-        exclusionReason: b.exclusionReason || (b.isOutlier ? `Baarda w-testi kaba hata tespiti` : undefined),
+        exclusionReason: b.exclusionReason || (b.isOutlier ? 'Baarda w-testi kaba hata tespiti' : undefined),
       };
     });
 
@@ -2764,29 +3146,72 @@ export function perform3DNetworkAdjustment(
 
     return {
       mode,
+      adjustmentModel: 'PLANE_PLUS_HEIGHT',
       fixedStationIds,
       unknownStationIds,
       dof: Math.max(0, dof),
       totalObservations: numObs,
-      totalUnknowns: numUnknowns - 3,
+      totalUnknowns: numUnknownsTotal,
+      datumDefect: 3,
+      independentUnknowns: Math.max(0, numUnknownsTotal - 3),
       sigma0Apriori: 1.0,
       sigma0Aposteriori,
       vPv,
+      planeStats: {
+        uwe: uwePlane,
+        dof: Math.max(0, dofPlane),
+        totalObservations: numPlaneObs,
+        totalUnknowns: numPlaneUnknowns,
+        datumDefect: 2,
+        independentUnknowns: Math.max(0, numPlaneUnknowns - 2),
+        vPv: vPvPlane,
+        chiSquarePassed: planeChiPassed,
+        uweLowerBound: planeBounds.uweLower,
+        uweUpperBound: planeBounds.uweUpper,
+        chiLowerBound: planeBounds.chiLower,
+        chiUpperBound: planeBounds.chiUpper,
+      },
+      heightStats: {
+        uwe: uweHeight,
+        dof: Math.max(0, dofHeight),
+        totalObservations: numHeightObs,
+        totalUnknowns: numHeightUnknowns,
+        datumDefect: 1,
+        independentUnknowns: Math.max(0, numHeightUnknowns - 1),
+        vPv: vPvHeight,
+        chiSquarePassed: heightChiPassed,
+        uweLowerBound: heightBounds.uweLower,
+        uweUpperBound: heightBounds.uweUpper,
+        chiLowerBound: heightBounds.chiLower,
+        chiUpperBound: heightBounds.chiUpper,
+      },
       chiSquareTest: {
         passed: chiPassed,
-        lowerLimit: chiLower,
-        upperLimit: chiUpper,
+        lowerLimit: totalBounds.chiLower,
+        upperLimit: totalBounds.chiUpper,
         testStatistic: vPv,
         confidenceLevel: 0.95,
       },
       matrixDiagnostics: {
         numRowsA: numObs,
-        numColsA: numUnknowns,
+        numColsA: numUnknownsTotal,
         numNonZeroA: nonZeroACount,
         sparsityPercent,
         conditionNumberN,
         averageRedundancy,
         maxCorrelation: Math.round(maxCorrelation * 1000) / 1000,
+        planeMatrix: {
+          rowsA: numPlaneObs,
+          colsA: numPlaneUnknowns,
+          conditionNumberN: condPlane,
+          averageRedundancy: activeBaselines.length > 0 ? totalRedundancyPlaneSum / (activeBaselines.length * 2) : 0,
+        },
+        heightMatrix: {
+          rowsA: numHeightObs,
+          colsA: numHeightUnknowns,
+          conditionNumberN: condHeight,
+          averageRedundancy: activeBaselines.length > 0 ? totalRedundancyHeightSum / activeBaselines.length : 0,
+        },
       },
       stations: adjustedStations,
       baselines: finalBaselines,
@@ -2817,27 +3242,62 @@ export function exportAdjustmentToExcel(
   const wb = XLSX.utils.book_new();
 
   // 1. Project Summary Sheet
-  const summaryData = [
-    ['TUREF / ITRF96 GNSS 3D AĞ DENGELEME VE RAPORU', ''],
+  const isPlaneHeight = adjResult.adjustmentModel === 'PLANE_PLUS_HEIGHT' && !!adjResult.planeStats && !!adjResult.heightStats;
+  const totalUnk = adjResult.totalUnknowns;
+  const datumDefect = adjResult.datumDefect ?? 3;
+  const indepUnk = adjResult.independentUnknowns ?? Math.max(0, totalUnk - datumDefect);
+
+  const summaryData: (string | number)[][] = [
+    ['TUREF / ITRF96 GNSS AĞ DENGELEME VE RAPORU', ''],
     ['Proje Adı', config.projectName],
     ['Yüklenici / Mühendis', config.surveyor],
-    ['Kurum / İdare', config.institution],
-    ['Zaman Dilimi', config.timeZone],
+    ['Kurum / İdare', config.institution || '-'],
+    ['Zaman Dilimi', config.timeZone || 'GMT+03:00'],
     ['Koordinat Sistemi', config.crsSystem],
     ['Meridyen (DOM)', `${config.dom}°`],
     ['Açı Birimi', config.angleUnit],
     ['Elipsoit', 'GRS80 (a=6378137.0 m, 1/f=298.257222101)'],
-    ['Dengeleme Modu', 'İç Kısıtlı Serbest Ağ Dengelemesi (İz Minimizasyonu / N+)'],
-    ['Birim Ölçünün Karesel Ort. Hatası (sigma_0)', adjResult.sigma0Aposteriori.toFixed(4)],
-    ['Serbestlik Derecesi (DOF)', adjResult.dof],
+    [
+      'Dengeleme Modeli',
+      isPlaneHeight
+        ? 'Plane + Height (2D Yatay + 1D Düşey), İç Kısıtlı Serbest Ağ (Tüm İstasyonlarda Eşit İz Min.)'
+        : 'İç Kısıtlı Serbest Ağ Dengelemesi (İz Minimizasyonu / N+)',
+    ],
+    ['Toplam Ölçü Sayısı (3*m)', adjResult.totalObservations],
+    ['Toplam Bilinmeyen (3*n)', totalUnk],
+    ['Datum Defekti (Yatay+Düşey)', `${datumDefect} (2 Yatay + 1 Düşey)`],
+    ['Bağımsız Parametre', indepUnk],
+    [
+      'Serbestlik Derecesi (DOF)',
+      isPlaneHeight
+        ? `${adjResult.dof} (Yatay: ${adjResult.planeStats!.dof}, Düşey: ${adjResult.heightStats!.dof})`
+        : adjResult.dof,
+    ],
+    ['Genel Birim Ölçü Hatası (σ₀)', adjResult.sigma0Aposteriori.toFixed(4)],
+  ];
+
+  if (isPlaneHeight) {
+    summaryData.push(
+      [
+        'Plane UWE (2D Yatay)',
+        `${adjResult.planeStats!.uwe.toFixed(4)} (%95 Sınır: ${adjResult.planeStats!.uweLowerBound.toFixed(4)} - ${adjResult.planeStats!.uweUpperBound.toFixed(4)})`,
+      ],
+      [
+        'Height UWE (1D Düşey)',
+        `${adjResult.heightStats!.uwe.toFixed(4)} (%95 Sınır: ${adjResult.heightStats!.uweLowerBound.toFixed(4)} - ${adjResult.heightStats!.uweUpperBound.toFixed(4)})`,
+      ]
+    );
+  }
+
+  summaryData.push(
     ['Kareler Toplamı [vPv]', adjResult.vPv.toFixed(6)],
     ['Ki-Kare Testi (95% Güven)', adjResult.chiSquareTest.passed ? 'GEÇTİ (Uyumlu)' : 'UYARI (Kritik Aralık Dışı)'],
     ['Baarda w-testi Kaba Hatalar', adjResult.outliers.length > 0 ? adjResult.outliers.join(', ') : 'Kaba Hata Tespit Edilmedi'],
     ['Gözlem Epoku', adjResult.observationEpoch !== undefined ? adjResult.observationEpoch.toFixed(4) : '-'],
     ['Yörünge ve Fiziksel Modeller', `${adjResult.processingStandards?.orbitSource ?? 'SP3'} | ${adjResult.processingStandards?.tropoModel ?? 'Saastamoinen'} | Katı Yer Gelgiti: ${adjResult.processingStandards?.solidEarthTide ? 'Aktif' : 'Kapalı'}`],
     ['Düşük Belirsizlik (<%50) Ağırlık Düşümü', `${adjResult.processingStandards?.downweightedBaselineCount ?? 0} Baz`],
-    ['Dengeleme Tarihi', new Date().toLocaleString('tr-TR')],
-  ];
+    ['Dengeleme Tarihi', new Date().toLocaleString('tr-TR')]
+  );
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryData);
   XLSX.utils.book_append_sheet(wb, wsSummary, 'Proje Özeti');
 
@@ -2856,9 +3316,9 @@ export function exportAdjustmentToExcel(
     'H_APC LC (m)',
     'TM Sağa Y (m)',
     'TM Yukarı X (m)',
-    'sigma_X (mm)',
-    'sigma_Y (mm)',
-    'sigma_Z (mm)',
+    'sigma_E (mm)',
+    'sigma_N (mm)',
+    'sigma_U (mm)',
     'Hata Elipsi a (mm)',
     'Hata Elipsi b (mm)',
     'Elips Azimut (Grad)',
@@ -2896,9 +3356,9 @@ export function exportAdjustmentToExcel(
       apcH.toFixed(4),
       (st.adjustedProjY ?? st.projY).toFixed(4),
       (st.adjustedProjX ?? st.projX).toFixed(4),
-      (st.sigmaX ?? 0).toFixed(1),
-      (st.sigmaY ?? 0).toFixed(1),
-      (st.sigmaZ ?? 0).toFixed(1),
+      (st.sigmaEast ?? st.sigmaX ?? 0).toFixed(1),
+      (st.sigmaNorth ?? st.sigmaY ?? 0).toFixed(1),
+      (st.sigmaUp ?? st.sigmaZ ?? 0).toFixed(1),
       (st.semiMajor ?? 0).toFixed(1),
       (st.semiMinor ?? 0).toFixed(1),
       (st.ellipseAzimuth ?? 0).toFixed(2),
@@ -2925,11 +3385,16 @@ export function exportAdjustmentToExcel(
     'dX Ölçü (m)',
     'dY Ölçü (m)',
     'dZ Ölçü (m)',
+    'vN (mm)',
+    'vE (mm)',
+    'vHt (mm)',
     'vx (mm)',
     'vy (mm)',
     'vz (mm)',
     'v_Mekan (mm)',
-    'Baarda w-testi',
+    'w_Yatay',
+    'w_Düşey',
+    'Baarda w_Maks',
     'Kaba Hata?',
   ];
 
@@ -2946,10 +3411,15 @@ export function exportAdjustmentToExcel(
     b.dX.toFixed(4),
     b.dY.toFixed(4),
     b.dZ.toFixed(4),
+    (b.vN ?? 0).toFixed(1),
+    (b.vE ?? 0).toFixed(1),
+    (b.vHt ?? 0).toFixed(1),
     (b.vX ?? 0).toFixed(1),
     (b.vY ?? 0).toFixed(1),
     (b.vZ ?? 0).toFixed(1),
     (b.spatialV ?? 0).toFixed(1),
+    (b.wPlane ?? 0).toFixed(2),
+    (b.wHeight ?? 0).toFixed(2),
     (b.wTest ?? 0).toFixed(2),
     b.isOutlier ? 'KABA HATA' : 'NORMAL',
   ]);

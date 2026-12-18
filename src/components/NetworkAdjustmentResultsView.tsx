@@ -1,31 +1,22 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
- * DynAdjust 3D En Küçük Kareler Ağ Dengelemesi Sonuç ve Matris Teşhis Bileşeni (Faz 4)
- * Grounded in Geoscience Australia DynAdjust & Geodetic Standards.
- * Provides rigorous matrix diagnostics, exact Baarda w-test outlier analysis,
- * 3D error ellipsoids, 2D projection error ellipses, and interactive SVG visualization.
+ *
+ * Plane + Height (2D Yatay + 1D Düşey) Ağ Dengelemesi Sonuç ve Matris Teşhis Bileşeni
+ * Grounded in Topcon Tools Plane+Height & Geodetic Inner-Constraint Standards.
  */
 
 import React, { useState } from 'react';
-import { AdjustmentResult, JobConfig, Station, BaselineVector } from '../types/gnss';
+import { AdjustmentResult, JobConfig } from '../types/gnss';
 import { calculateAntennaPhaseCenterHeight } from '../utils/geodesy';
 import {
-  BarChart3,
-  CheckCircle2,
   AlertTriangle,
-  ShieldAlert,
   Sliders,
   Layers,
   Compass,
   Cpu,
   Info,
   Activity,
-  Award,
-  Sparkles,
-  Eye,
-  FileText,
   Radio,
 } from 'lucide-react';
 
@@ -33,6 +24,32 @@ interface Props {
   adjustmentResult: AdjustmentResult;
   config: JobConfig;
   onExcludeOutliersAndReAdjust?: (outlierIds: string[]) => void;
+}
+
+function getUweStatus(uwe: number, lower: number, upper: number): {
+  glyph: string;
+  label: string;
+  className: string;
+} {
+  if (uwe > upper) {
+    return {
+      glyph: '✖',
+      label: 'Üst Sınır Üstü (Model / Kaba Hata)',
+      className: 'text-rose-700',
+    };
+  }
+  if (uwe < lower) {
+    return {
+      glyph: '▲',
+      label: 'Alt Sınır Altı (Konservatif Kovaryans)',
+      className: 'text-amber-700',
+    };
+  }
+  return {
+    glyph: '●',
+    label: 'Aralık İçi (Model Uyumlu)',
+    className: 'text-emerald-700',
+  };
 }
 
 export const NetworkAdjustmentResultsView: React.FC<Props> = ({
@@ -49,53 +66,103 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
   const hasFixedDatum = adjustmentResult.fixedStationIds.length > 0;
 
   const diag = adjustmentResult.matrixDiagnostics;
+  const planeStats = adjustmentResult.planeStats;
+  const heightStats = adjustmentResult.heightStats;
+  const totalUnknowns = adjustmentResult.totalUnknowns;
+  const datumDefect = adjustmentResult.datumDefect ?? 3;
+  const independentUnknowns = adjustmentResult.independentUnknowns ?? Math.max(0, totalUnknowns - datumDefect);
+
+  const planeStatus = planeStats
+    ? getUweStatus(planeStats.uwe, planeStats.uweLowerBound, planeStats.uweUpperBound)
+    : null;
+  const heightStatus = heightStats
+    ? getUweStatus(heightStats.uwe, heightStats.uweLowerBound, heightStats.uweUpperBound)
+    : null;
 
   return (
     <div className="space-y-4 animate-in fade-in">
-      {/* Top Adjustment Health & Outlier Rejection Status Banner */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-        <div className="p-3 bg-white border border-slate-200 rounded-xl shadow-xs">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Birim Ölçü St. Sapması (σ₀)</span>
-          <div className="flex items-center gap-2 mt-1">
-            <span className={`text-lg font-black font-mono ${adjustmentResult.sigma0Aposteriori <= 2.5 ? 'text-emerald-600' : 'text-amber-600'}`}>
-              {adjustmentResult.sigma0Aposteriori.toFixed(4)}
+      {/* Top Plane+Height Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="p-3 bg-white border border-slate-200 rounded-xl">
+          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+            Plane UWE (2D Yatay)
+          </span>
+          <div className="flex items-baseline justify-between gap-2 mt-1">
+            <span className="text-lg font-bold font-mono tabular-nums text-slate-900">
+              {(planeStats?.uwe ?? adjustmentResult.sigma0Aposteriori).toFixed(4)}
             </span>
-            <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
-              adjustmentResult.sigma0Aposteriori <= 2.5 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-            }`}>
-              {adjustmentResult.sigma0Aposteriori <= 2.5 ? 'Tolerans İçi' : 'Yüksek Varyans'}
-            </span>
-          </div>
-        </div>
-
-        <div className="p-3 bg-white border border-slate-200 rounded-xl shadow-xs">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Serbestlik Derecesi (f)</span>
-          <div className="text-lg font-black font-mono text-slate-800 mt-1">
-            {adjustmentResult.dof} <span className="text-xs font-normal text-slate-500 font-sans">({adjustmentResult.totalObservations} ölçü, {adjustmentResult.totalUnknowns} bilinmeyen)</span>
-          </div>
-        </div>
-
-        <div className="p-3 bg-white border border-slate-200 rounded-xl shadow-xs">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Karesel Düzeltmeler Toplamı [vPv]</span>
-          <div className="text-lg font-black font-mono text-indigo-700 mt-1">
-            {adjustmentResult.vPv.toFixed(4)}
-          </div>
-        </div>
-
-        <div className="p-3 bg-white border border-slate-200 rounded-xl shadow-xs">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Kaba Hata Ayıklama Durumu</span>
-          <div className="flex items-center gap-1.5 mt-1">
-            {adjustmentResult.excludedBaselines && adjustmentResult.excludedBaselines.length > 0 ? (
-              <span className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md flex items-center gap-1">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                <span>{adjustmentResult.excludedBaselines.length} Kaba Hatalı Baz Dışlandı</span>
-              </span>
-            ) : (
-              <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Tüm Bazlar Temiz (|w| ≤ {config.wCrit})</span>
+            {planeStats && (
+              <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                ({planeStats.uweLowerBound.toFixed(4)} – {planeStats.uweUpperBound.toFixed(4)})
               </span>
             )}
+          </div>
+          {planeStatus && (
+            <div className={`text-[11px] font-semibold mt-1 ${planeStatus.className}`}>
+              {planeStatus.glyph} {planeStatus.label}
+            </div>
+          )}
+        </div>
+
+        <div className="p-3 bg-white border border-slate-200 rounded-xl">
+          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+            Height UWE (1D Düşey)
+          </span>
+          <div className="flex items-baseline justify-between gap-2 mt-1">
+            <span className="text-lg font-bold font-mono tabular-nums text-slate-900">
+              {(heightStats?.uwe ?? adjustmentResult.sigma0Aposteriori).toFixed(4)}
+            </span>
+            {heightStats && (
+              <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                ({heightStats.uweLowerBound.toFixed(4)} – {heightStats.uweUpperBound.toFixed(4)})
+              </span>
+            )}
+          </div>
+          {heightStatus && (
+            <div className={`text-[11px] font-semibold mt-1 ${heightStatus.className}`}>
+              {heightStatus.glyph} {heightStatus.label}
+            </div>
+          )}
+        </div>
+
+        <div className="p-3 bg-white border border-slate-200 rounded-xl">
+          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+            Serbestlik (DOF) &amp; Bilinmeyenler
+          </span>
+          <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-1">
+            {adjustmentResult.dof}{' '}
+            {planeStats && heightStats && (
+              <span className="text-xs font-semibold text-slate-600">
+                ({planeStats.dof} Yatay + {heightStats.dof} Düşey)
+              </span>
+            )}
+          </div>
+          <div className="text-[11px] font-mono tabular-nums text-slate-600 mt-1">
+            {totalUnknowns} Bilinmeyen / {datumDefect} Defekt / {independentUnknowns} Bağımsız
+          </div>
+        </div>
+
+        <div className="p-3 bg-white border border-slate-200 rounded-xl">
+          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+            Kaba Hata &amp; [vPv] Durumu
+          </span>
+          <div className="mt-1">
+            {adjustmentResult.excludedBaselines && adjustmentResult.excludedBaselines.length > 0 ? (
+              <div className="text-xs font-bold text-amber-800">
+                ▲ {adjustmentResult.excludedBaselines.length} Kaba Hatalı Baz Dışlandı
+              </div>
+            ) : adjustmentResult.outliers.length > 0 ? (
+              <div className="text-xs font-bold text-rose-700">
+                ✖ {adjustmentResult.outliers.length} Bazda Kritik w Aşıldı
+              </div>
+            ) : (
+              <div className="text-xs font-bold text-emerald-700">
+                ● Tüm Bazlar Temiz (|w| ≤ {config.wCrit})
+              </div>
+            )}
+          </div>
+          <div className="text-[11px] font-mono tabular-nums text-slate-600 mt-1">
+            [vPv]: {adjustmentResult.vPv.toFixed(4)} · σ₀: {adjustmentResult.sigma0Aposteriori.toFixed(4)}
           </div>
         </div>
       </div>
@@ -106,7 +173,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
           onClick={() => setSelectedSubTab('coords')}
           className={`py-2.5 px-3 border-b-2 cursor-pointer transition whitespace-nowrap flex items-center gap-1.5 ${
             selectedSubTab === 'coords'
-              ? 'border-sky-600 text-sky-600'
+              ? 'border-sky-600 text-sky-700'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
@@ -118,63 +185,58 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
           onClick={() => setSelectedSubTab('residuals')}
           className={`py-2.5 px-3 border-b-2 cursor-pointer transition whitespace-nowrap flex items-center gap-1.5 ${
             selectedSubTab === 'residuals'
-              ? 'border-sky-600 text-sky-600'
+              ? 'border-sky-600 text-sky-700'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           <Activity className="w-3.5 h-3.5" />
-          <span>Baz Düzeltmeleri &amp; Baarda w-Testi ({adjustmentResult.baselines.length} Baz)</span>
-          {adjustmentResult.outliers.length > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-rose-100 text-rose-800 font-extrabold">
-              {adjustmentResult.outliers.length} Kaba Hata
-            </span>
-          )}
+          <span>
+            Baz Düzeltmeleri &amp; Baarda w-Testi ({adjustmentResult.baselines.length} Baz
+            {adjustmentResult.outliers.length > 0 ? ` · ${adjustmentResult.outliers.length} Kaba Hata` : ''})
+          </span>
         </button>
 
         <button
           onClick={() => setSelectedSubTab('ellipses')}
           className={`py-2.5 px-3 border-b-2 cursor-pointer transition whitespace-nowrap flex items-center gap-1.5 ${
             selectedSubTab === 'ellipses'
-              ? 'border-sky-600 text-sky-600'
+              ? 'border-sky-600 text-sky-700'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           <Compass className="w-3.5 h-3.5" />
-          <span>%95 Güven Aralıklı 3D Hata Elipsleri</span>
+          <span>%95 Güven Aralıklı Hata Elipsleri</span>
         </button>
 
         <button
           onClick={() => setSelectedSubTab('matrix')}
           className={`py-2.5 px-3 border-b-2 cursor-pointer transition whitespace-nowrap flex items-center gap-1.5 ${
             selectedSubTab === 'matrix'
-              ? 'border-indigo-600 text-indigo-600'
+              ? 'border-sky-600 text-sky-700'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           <Cpu className="w-3.5 h-3.5" />
-          <span>DynAdjust Matris &amp; Model Teşhisi</span>
+          <span>Plane + Height Matris Teşhisi</span>
         </button>
       </div>
 
       {/* SubTab 1: Coordinates */}
       {selectedSubTab === 'coords' && (
         <div className="space-y-3.5">
-          {/* Geodetic Height Reduction Verification Banner */}
-          <div className="p-3.5 bg-emerald-50/90 border border-emerald-200 rounded-xl text-xs flex items-start gap-3">
-            <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-            <div className="space-y-1 flex-1">
-              <div className="flex items-center justify-between flex-wrap gap-2 font-bold text-emerald-950">
-                <span>
-                  Vektör Seviyesinde Zemin İndirgemesi (Topcon Tools / TBC Standardı)
-                </span>
-                <span className="px-2 py-0.5 bg-emerald-200/70 text-emerald-950 rounded font-mono text-[10px] tabular-nums">
-                  ΔR_zemin = ΔR_APC − δ_To + δ_From  ⇒  Dengeleme = H_zemin
-                </span>
-              </div>
-              <p className="text-[11px] text-emerald-900 leading-relaxed">
-                GNSS sinyalleri anten faz merkezinde (<strong>APC</strong>) gözlemlenir. Baz çözüm aşamasında her istasyonun dik ARP yüksekliği (<strong>h_ARP</strong>) ve IGS ANTEX 1.4 faz merkezi ofsetleri (<strong>PCO_Up</strong>) geometrik baz vektörlerinden düşülerek vektörler doğrudan zemin röperleri arasına indirgenir. Bu nedenle 3B ağ dengelemesi doğrudan <strong>H_zemin</strong> kotunu üretir; <strong>H_ARP = H_zemin + h_ARP</strong> ve <strong>H_APC = H_zemin + h_APC</strong> seviyeleri ise kontrol için ayrı sütunlarda sunulmaktadır.
-              </p>
+          {/* Geodetic Height Reduction & Plane+Height Method Strip */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs space-y-1">
+            <div className="flex items-center justify-between flex-wrap gap-2 font-bold text-slate-900">
+              <span>
+                Plane + Height (2D Yatay + 1D Düşey) Vektör Seviyesi Zemin İndirgemesi
+              </span>
+              <span className="font-mono text-[11px] tabular-nums text-emerald-800">
+                ΔR_zemin = ΔR_APC − δ_To + δ_From · Dengeleme = H_zemin
+              </span>
             </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              Baz çözüm aşamasında her istasyonun dik ARP yüksekliği (<strong>h_ARP</strong>) ve IGS ANTEX faz merkezi ofsetleri (<strong>PCO_Up</strong>) vektörlerden düşülerek bazlar doğrudan zemin röperleri arasına indirgenir. Tüm istasyonlara uygulanan eşit iz minimizasyonlu 2D Plane + 1D Height serbest dengelemesi doğrudan <strong>H_zemin</strong> kotunu üretir; <strong>H_ARP</strong> ve <strong>H_APC</strong> değerleri kontrol sütunlarında sunulur.
+            </p>
           </div>
 
           {/* View Mode Toggle Header */}
@@ -197,17 +259,17 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                 onClick={() => setCoordViewMode('antenna_levels')}
                 className={`px-3 py-1.5 rounded-md text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                   coordViewMode === 'antenna_levels'
-                    ? 'bg-white text-indigo-900 shadow-2xs'
+                    ? 'bg-white text-slate-900 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Radio className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Anten Seviyeleri &amp; Faz Merkezi Detayı (Zemin / ARP / APC)</span>
+                <span>Anten Seviyeleri (Zemin / ARP / APC)</span>
               </button>
             </div>
 
-            <span className="text-[11px] text-slate-500 font-medium">
-              IGS ANTEX 1.4 Kalibrasyonu: <strong className="text-emerald-700">Doğrulandı &amp; Vektör Bazında İndirgendi</strong>
+            <span className="text-[11px] text-slate-600 font-medium">
+              Datum: <strong className="text-slate-900">Tüm İstasyonlar Eşit İz Minimizasyonu (2 Yatay + 1 Düşey)</strong>
             </span>
           </div>
 
@@ -235,9 +297,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
               <div>
                 <span className="text-slate-500 block text-[10px] font-semibold">Gözlem Epoku</span>
                 <strong className="text-slate-900 font-mono tabular-nums">
-                  {adjustmentResult.observationEpoch
-                    ? adjustmentResult.observationEpoch.toFixed(3)
-                    : 'Gözlem Epoku'}
+                  {adjustmentResult.observationEpoch ? adjustmentResult.observationEpoch.toFixed(3) : '—'}
                 </strong>
               </div>
               <div>
@@ -249,7 +309,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Table View 1: Standard Coordinates with Separate H_zemin, H_ARP, H_APC & 95% PU Columns */}
+          {/* Table View 1: Standard Coordinates with H_zemin, H_ARP, H_APC & 95% PU Columns */}
           {coordViewMode === 'standard' ? (
             <div className="space-y-2">
               <div className="overflow-x-auto rounded-xl border border-slate-200">
@@ -257,13 +317,13 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                   <thead>
                     <tr className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200 whitespace-nowrap">
                       <th className="py-2.5 px-3">Nokta ID</th>
-                      <th className="py-2.5 px-3">Durum</th>
+                      <th className="py-2.5 px-3">Rol</th>
                       <th className="py-2.5 px-3 text-right">Dengelenmiş X (m)</th>
                       <th className="py-2.5 px-3 text-right">Dengelenmiş Y (m)</th>
                       <th className="py-2.5 px-3 text-right">Dengelenmiş Z (m)</th>
                       <th className="py-2.5 px-3 text-right">TM Sağa Y (m)</th>
                       <th className="py-2.5 px-3 text-right">TM Yukarı X (m)</th>
-                      <th className="py-2.5 px-3 text-right bg-emerald-50/70 text-emerald-950 font-bold" title="Ağ dengelemesinin ürettiği zemin noktası röper elipsoidal kotu">
+                      <th className="py-2.5 px-3 text-right bg-emerald-50/70 text-emerald-950 font-bold" title="Ağ dengelemesinin ürettiği zemin röper elipsoidal kotu">
                         H_zemin (m)
                       </th>
                       <th className="py-2.5 px-3 text-right text-slate-800" title="Anten Referans Düzlemi kotu: H_zemin + h_ARP">
@@ -275,10 +335,10 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                       <th className="py-2.5 px-3 text-right">σ_E (mm)</th>
                       <th className="py-2.5 px-3 text-right">σ_N (mm)</th>
                       <th className="py-2.5 px-3 text-right">σ_U (mm)</th>
-                      <th className="py-2.5 px-3 text-right bg-sky-50/60 text-sky-950 font-bold" title="Oturum süresi ve belirsizlik çözüm oranına göre ölçeklenmiş %95 Yatay Konumsal Belirsizlik">
+                      <th className="py-2.5 px-3 text-right bg-sky-50/60 text-sky-950 font-bold">
                         PU Yatay %95 (mm)
                       </th>
-                      <th className="py-2.5 px-3 text-right bg-sky-50/60 text-sky-950 font-bold" title="Oturum süresi ve belirsizlik çözüm oranına göre ölçeklenmiş %95 Düşey Konumsal Belirsizlik">
+                      <th className="py-2.5 px-3 text-right bg-sky-50/60 text-sky-950 font-bold">
                         PU Düşey %95 (mm)
                       </th>
                     </tr>
@@ -286,6 +346,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                   <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                     {stationList.map((st) => {
                       const isFixed = hasFixedDatum && st.isFixed.x && st.isFixed.y && st.isFixed.z;
+                      const isCorsAnchor = st.type === 'CORS';
                       const isSlant = st.antenna?.heightType === 'slant';
                       const apcCalc = calculateAntennaPhaseCenterHeight(
                         st.antenna?.heightType || 'vertical',
@@ -303,14 +364,8 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                       return (
                         <tr key={st.id} className="hover:bg-slate-50/80 transition-colors">
                           <td className="py-2.5 px-3 font-bold font-sans text-slate-900 whitespace-nowrap">{st.name}</td>
-                          <td className="py-2.5 px-3 font-sans whitespace-nowrap">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                isFixed ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
-                              }`}
-                            >
-                              {isFixed ? 'SABİT (CORS)' : 'SERBEST DENGELİ'}
-                            </span>
+                          <td className="py-2.5 px-3 font-sans text-[11px] whitespace-nowrap font-semibold text-slate-700">
+                            {isFixed ? 'SABİT (CORS)' : isCorsAnchor ? 'SERBEST · CORS' : 'SERBEST · ROVER'}
                           </td>
                           <td className="py-2.5 px-3 text-right text-slate-700">
                             {(st.adjustedX ?? st.x).toFixed(4)}
@@ -321,10 +376,10 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                           <td className="py-2.5 px-3 text-right text-slate-700">
                             {(st.adjustedZ ?? st.z).toFixed(4)}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-bold text-sky-800">
+                          <td className="py-2.5 px-3 text-right font-bold text-slate-900">
                             {(st.adjustedProjY ?? st.projY).toFixed(4)}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-bold text-sky-800">
+                          <td className="py-2.5 px-3 text-right font-bold text-slate-900">
                             {(st.adjustedProjX ?? st.projX).toFixed(4)}
                           </td>
                           <td className="py-2.5 px-3 text-right font-bold text-emerald-950 bg-emerald-50/40">
@@ -358,7 +413,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                 </table>
               </div>
               <p className="text-[11px] text-slate-500">
-                * TM Koordinatları DOM {config.dom}° dilim esas alınarak hesaplanmıştır. <strong>H_zemin</strong> dengelenmiş noktanın zemin elipsoidal kotudur; <strong>H_ARP = H_zemin + h_ARP</strong> ve <strong>H_APC = H_zemin + h_APC(LC)</strong> anten referans/faz merkezi seviyeleridir. σ_E, σ_N, σ_U (1-sigma) ve <strong>PU Yatay/Düşey %95</strong> oturum süresi ile belirsizlik çözüm başarımını yansıtan %95 güven düzeyindeki konumsal belirsizlik değerleridir.
+                * TM Koordinatları DOM {config.dom}° dilim esas alınarak hesaplanmıştır. <strong>H_zemin</strong> dengelenmiş noktanın zemin elipsoidal kotudur; <strong>H_ARP = H_zemin + h_ARP</strong> ve <strong>H_APC = H_zemin + h_APC(LC)</strong> anten referans ve faz merkezi seviyeleridir.
               </p>
             </div>
           ) : (
@@ -369,20 +424,20 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                   <thead>
                     <tr className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200">
                       <th className="py-2.5 px-3">Nokta ID</th>
-                      <th className="py-2.5 px-3">Durum</th>
+                      <th className="py-2.5 px-3">Rol</th>
                       <th className="py-2.5 px-3">Anten Modeli</th>
                       <th className="py-2.5 px-3">Ölçü Tipi</th>
-                      <th className="py-2.5 px-3 text-right" title="Arazide ölçülen alet yüksekliği">h_ölçü (m)</th>
-                      <th className="py-2.5 px-3 text-right" title="Dik bileşene indirgenmiş ARP yüksekliği">h_ARP (m)</th>
-                      <th className="py-2.5 px-3 text-right" title="IGS ANTEX 1.4 İyonosfersiz LC Faz Merkezi Ofseti">PCO_Up (mm)</th>
-                      <th className="py-2.5 px-3 text-right text-purple-700 font-bold" title="h_ARP + PCO_Up (toplam faz merkezi yüksekliği)">h_APC LC (m)</th>
-                      <th className="py-2.5 px-3 text-right bg-emerald-50/60 font-black text-emerald-950" title="Zemin röper elipsoidal kotu">H_zemin (m)</th>
-                      <th className="py-2.5 px-3 text-right text-slate-700" title="Anten Referans Düzlemi kotu: H_zemin + h_ARP">H_ARP (m)</th>
-                      <th className="py-2.5 px-3 text-right text-purple-900 font-bold" title="Anten Faz Merkezi kotu: H_zemin + h_APC">H_APC (m)</th>
+                      <th className="py-2.5 px-3 text-right">h_ölçü (m)</th>
+                      <th className="py-2.5 px-3 text-right">h_ARP (m)</th>
+                      <th className="py-2.5 px-3 text-right">PCO_Up (mm)</th>
+                      <th className="py-2.5 px-3 text-right text-indigo-800 font-bold">h_APC LC (m)</th>
+                      <th className="py-2.5 px-3 text-right bg-emerald-50/60 font-bold text-emerald-950">H_zemin (m)</th>
+                      <th className="py-2.5 px-3 text-right text-slate-700">H_ARP (m)</th>
+                      <th className="py-2.5 px-3 text-right text-indigo-900 font-bold">H_APC (m)</th>
                       <th className="py-2.5 px-3 text-right text-slate-600">σ_U (mm)</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 font-mono">
+                  <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                     {stationList.map((st) => {
                       const isFixed = hasFixedDatum && st.isFixed.x && st.isFixed.y && st.isFixed.z;
                       const isSlant = st.antenna?.heightType === 'slant';
@@ -405,22 +460,14 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                       return (
                         <tr key={st.id} className="hover:bg-slate-50/80 transition-colors">
                           <td className="py-2.5 px-3 font-bold font-sans text-slate-900">{st.name}</td>
-                          <td className="py-2.5 px-3 font-sans">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                isFixed ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
-                              }`}
-                            >
-                              {isFixed ? 'SABİT' : 'SERBEST'}
-                            </span>
+                          <td className="py-2.5 px-3 font-sans text-[11px] font-semibold text-slate-700">
+                            {isFixed ? 'SABİT' : st.type === 'CORS' ? 'SERBEST · CORS' : 'SERBEST'}
                           </td>
                           <td className="py-2.5 px-3 font-sans text-slate-700 truncate max-w-[140px]" title={st.antenna?.model || '-'}>
                             {st.antenna?.model || '-'}
                           </td>
-                          <td className="py-2.5 px-3 font-sans">
-                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${isSlant ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'}`}>
-                              {isSlant ? 'Eğik Çentik' : 'Düşey Jalon'}
-                            </span>
+                          <td className="py-2.5 px-3 font-sans text-[11px] text-slate-700 font-medium">
+                            {isSlant ? 'Eğik Çentik' : 'Düşey Jalon'}
                           </td>
                           <td className="py-2.5 px-3 text-right text-slate-800">
                             {(st.antenna?.measuredHeight || 0).toFixed(4)}
@@ -431,16 +478,16 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                           <td className="py-2.5 px-3 text-right text-indigo-700">
                             +{apcCalc.pcoL3_Up_mm.toFixed(1)}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-bold text-purple-700">
+                          <td className="py-2.5 px-3 text-right font-bold text-indigo-900">
                             {apcCalc.hApcL3.toFixed(4)}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-black text-emerald-950 bg-emerald-50/60">
+                          <td className="py-2.5 px-3 text-right font-bold text-emerald-950 bg-emerald-50/60">
                             {groundH.toFixed(4)}
                           </td>
                           <td className="py-2.5 px-3 text-right text-slate-700">
                             {arpH.toFixed(4)}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-bold text-purple-900">
+                          <td className="py-2.5 px-3 text-right font-bold text-indigo-900">
                             {apcH.toFixed(4)}
                           </td>
                           <td className="py-2.5 px-3 text-right text-slate-600">
@@ -459,8 +506,8 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                 </div>
                 <div className="font-mono text-[10px] text-slate-700 pl-5 space-y-0.5">
                   <div>1. Dik Anten Boyu: <strong className="text-slate-900">h_ARP = √(s² - R²) - Δh_çentik</strong> (Düşey ölçüde: h_ARP = h_ölçü)</div>
-                  <div>2. Faz Merkezi Yüksekliği: <strong className="text-purple-800">h_APC = h_ARP + PCO_Up(LC)</strong></div>
-                  <div>3. Zemin Röperi ve Üst Seviyeler: Baz vektörleri faz merkezinden zemine indirgendiği için (<strong className="text-slate-900">ΔR_zemin = ΔR_APC − δ_To + δ_From</strong>) ağ dengelemesi doğrudan <strong className="text-emerald-800">H_zemin</strong> kotunu üretir; <strong className="text-slate-900">H_ARP = H_zemin + h_ARP</strong> ve <strong className="text-purple-800">H_APC = H_zemin + h_APC</strong>.</div>
+                  <div>2. Faz Merkezi Yüksekliği: <strong className="text-indigo-800">h_APC = h_ARP + PCO_Up(LC)</strong></div>
+                  <div>3. Zemin Röperi ve Üst Seviyeler: <strong className="text-emerald-800">H_zemin</strong> · <strong className="text-slate-900">H_ARP = H_zemin + h_ARP</strong> · <strong className="text-indigo-800">H_APC = H_zemin + h_APC</strong>.</div>
                 </div>
               </div>
             </div>
@@ -471,9 +518,8 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
       {/* SubTab 2: Residuals and Baarda w-test */}
       {selectedSubTab === 'residuals' && (
         <div className="space-y-4">
-          {/* Excluded Outliers Table Card */}
           {adjustmentResult.excludedBaselines && adjustmentResult.excludedBaselines.length > 0 && (
-            <div className="p-4 bg-amber-50/80 border border-amber-300 rounded-xl space-y-3 shadow-2xs">
+            <div className="p-4 bg-amber-50/80 border border-amber-300 rounded-xl space-y-3">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-700" />
@@ -481,12 +527,12 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                     Ağ Dengelemesinden Otomatik Dışlanan Kaba Hatalı Bazlar ({adjustmentResult.excludedBaselines.length} Baz)
                   </h4>
                 </div>
-                <span className="text-[11px] text-amber-900 bg-amber-100 border border-amber-200 px-2.5 py-0.5 rounded-full font-bold">
+                <span className="text-[11px] font-mono tabular-nums text-amber-900 font-bold">
                   {adjustmentResult.outlierIterations ?? 1} İterasyonda Ayıklandı (Baarda w-Testi &amp; Döngü Testi)
                 </span>
               </div>
               <p className="text-[11px] text-amber-800 leading-relaxed">
-                Aşağıdaki baz hatları, serbest ağ dengelemesinde Baarda w-testi kritik eşiğini (|w| &gt; {config.wCrit}) aşırı derecede aştığı veya kapanma hatası kabul edilebilir sınırın üzerinde olduğu için ağ dengesini bozmaması amacıyla otomatik olarak dışlanmış ve kalan ağ tutarlı biçimde dengelenmiştir.
+                Aşağıdaki baz hatları, Baarda w-testi kritik eşiğini (|w| &gt; {config.wCrit}) aştığı veya döngü kapanma hatası sınırın üzerinde olduğu için dışlanmış ve kalan ağ tutarlı biçimde dengelenmiştir.
               </p>
               <div className="overflow-x-auto rounded-lg border border-amber-200 bg-white">
                 <table className="w-full text-left text-xs border-collapse">
@@ -498,7 +544,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                       <th className="py-2.5 px-3">Dışlanma Sebebi</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-amber-100 font-mono">
+                  <tbody className="divide-y divide-amber-100 font-mono tabular-nums">
                     {adjustmentResult.excludedBaselines.map((ex) => (
                       <tr key={ex.baselineId} className="hover:bg-amber-50/40">
                         <td className="py-2 px-3 font-bold font-sans text-rose-700">{ex.baselineId}</td>
@@ -520,74 +566,79 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                   <th className="py-2.5 px-3">Baz ID</th>
                   <th className="py-2.5 px-3">Güzergah</th>
                   <th className="py-2.5 px-3 text-right">Uzunluk (m)</th>
-                  <th className="py-2.5 px-3 text-center">% Fixed / Ağırlık</th>
-                  <th className="py-2.5 px-3 text-right">vX (mm)</th>
-                  <th className="py-2.5 px-3 text-right">vY (mm)</th>
-                  <th className="py-2.5 px-3 text-right">vZ (mm)</th>
+                  <th className="py-2.5 px-3 text-right">% Fixed</th>
+                  <th className="py-2.5 px-3 text-right" title="Kuzey (Plane) kalıntısı">vN (mm)</th>
+                  <th className="py-2.5 px-3 text-right" title="Doğu (Plane) kalıntısı">vE (mm)</th>
+                  <th className="py-2.5 px-3 text-right" title="Elipsoidal Yükseklik (Height) kalıntısı">vHt (mm)</th>
                   <th className="py-2.5 px-3 text-right">v_Mekan (mm)</th>
-                  <th className="py-2.5 px-3 text-right" title="Gözlemin serbestlik derecesine katkı payı (0 - 3)">
-                    r_i (Serbestlik)
+                  <th className="py-2.5 px-3 text-right" title="Yatay / Düşey fazlalık katkı payı">
+                    r_Yatay / r_Düşey
                   </th>
-                  <th className="py-2.5 px-3 text-right">Baarda w-Testi</th>
-                  <th className="py-2.5 px-3 text-center">Değerlendirme</th>
+                  <th className="py-2.5 px-3 text-right" title="Plane w / Height w">
+                    w_Yatay / w_Düşey
+                  </th>
+                  <th className="py-2.5 px-3 text-right">w_Maks</th>
+                  <th className="py-2.5 px-3 text-left">Değerlendirme</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                 {adjustmentResult.baselines.map((b) => {
                   const isOutlier = b.isOutlier;
+                  const highResidual = (b.spatialV ?? 0) > 50;
                   const wVal = b.wTest ?? 0;
-                  const wCrit = config.wCrit;
-                  const ratioCrit = Math.min(100, Math.round((wVal / wCrit) * 100));
+                  const wPlane = b.wPlane ?? 0;
+                  const wHeight = b.wHeight ?? 0;
+                  const rPlane = b.redundancyPlane ?? ((b.redundancyNumber ?? 0) * 2) / 3;
+                  const rHeight = b.redundancyHeight ?? (b.redundancyNumber ?? 0) / 3;
 
                   return (
-                    <tr key={b.id} className={`hover:bg-slate-50 transition-colors ${isOutlier ? 'bg-rose-50/70' : ''}`}>
+                    <tr
+                      key={b.id}
+                      className={`hover:bg-slate-50 transition-colors ${
+                        isOutlier ? 'bg-rose-50/70' : highResidual ? 'bg-amber-50/50' : ''
+                      }`}
+                    >
                       <td className="py-2.5 px-3 font-bold font-sans text-slate-900">{b.id}</td>
                       <td className="py-2.5 px-3 font-sans text-slate-800 whitespace-nowrap">
                         {b.fromId} &rarr; {b.toId}
                       </td>
                       <td className="py-2.5 px-3 text-right text-slate-700">{b.length.toFixed(2)}</td>
-                      <td className="py-2.5 px-3 text-center font-sans whitespace-nowrap">
-                        <div className="flex flex-col items-center gap-0.5">
-                          <span className={`font-mono text-[11px] font-bold ${b.lowAmbiguityDownweighted ? 'text-amber-800' : 'text-emerald-800'}`}>
-                            {b.fixedAmbiguityPct !== undefined ? `%${b.fixedAmbiguityPct.toFixed(0)}` : '—'}
-                          </span>
-                          {b.lowAmbiguityDownweighted && (
-                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-semibold">
-                              ▲ Ağırlık Düşük
-                            </span>
-                          )}
-                        </div>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <span className={b.lowAmbiguityDownweighted ? 'text-amber-700 font-bold' : 'text-slate-700'}>
+                          {b.fixedAmbiguityPct !== undefined ? `%${b.fixedAmbiguityPct.toFixed(0)}` : '—'}
+                        </span>
                       </td>
-                      <td className="py-2.5 px-3 text-right text-slate-600">{(b.vX ?? 0).toFixed(1)}</td>
-                      <td className="py-2.5 px-3 text-right text-slate-600">{(b.vY ?? 0).toFixed(1)}</td>
-                      <td className="py-2.5 px-3 text-right text-slate-600">{(b.vZ ?? 0).toFixed(1)}</td>
-                      <td className="py-2.5 px-3 text-right font-bold text-slate-900">
+                      <td className="py-2.5 px-3 text-right text-slate-700">{(b.vN ?? 0).toFixed(1)}</td>
+                      <td className="py-2.5 px-3 text-right text-slate-700">{(b.vE ?? 0).toFixed(1)}</td>
+                      <td className="py-2.5 px-3 text-right text-slate-700">{(b.vHt ?? 0).toFixed(1)}</td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-bold ${
+                          highResidual ? 'text-amber-800' : 'text-slate-900'
+                        }`}
+                      >
                         {(b.spatialV ?? 0).toFixed(1)}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-bold text-indigo-700">
-                        {(b.redundancyNumber ?? 1.0).toFixed(2)}
+                      <td className="py-2.5 px-3 text-right text-slate-700">
+                        {rPlane.toFixed(2)} / {rHeight.toFixed(2)}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-bold">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <div className="w-12 bg-slate-200 rounded-full h-1.5 overflow-hidden hidden sm:block">
-                            <div
-                              className={`h-full ${isOutlier ? 'bg-rose-600' : 'bg-emerald-500'}`}
-                              style={{ width: `${Math.min(100, ratioCrit)}%` }}
-                            />
-                          </div>
-                          <span className={isOutlier ? 'text-rose-700 font-black' : 'text-slate-800'}>
-                            {wVal.toFixed(2)}
-                          </span>
-                        </div>
+                      <td className="py-2.5 px-3 text-right text-slate-700">
+                        {wPlane.toFixed(2)} / {wHeight.toFixed(2)}
                       </td>
-                      <td className="py-2.5 px-3 text-center font-sans">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            isOutlier ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
-                          }`}
-                        >
-                          {isOutlier ? 'KABA HATA!' : 'NORMAL'}
-                        </span>
+                      <td
+                        className={`py-2.5 px-3 text-right font-bold ${
+                          isOutlier ? 'text-rose-700' : 'text-slate-900'
+                        }`}
+                      >
+                        {wVal.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-3 font-sans text-[11px] font-bold whitespace-nowrap">
+                        {isOutlier ? (
+                          <span className="text-rose-700">✖ KABA HATA</span>
+                        ) : highResidual ? (
+                          <span className="text-amber-700">▲ Yüksek Kalıntı</span>
+                        ) : (
+                          <span className="text-emerald-700">● NORMAL</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -597,7 +648,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
           </div>
           <div className="flex items-center justify-between text-[11px] text-slate-500 flex-wrap gap-2">
             <span>
-              * Baarda w-Testi kritik eşiği: <strong>w_crit = {config.wCrit}</strong>. r_i gözlem serbestlik katkısı (0.00: kontrolsüz, 3.00: tam denetimli).
+              * Baarda w-Testi kritik eşiği: <strong>w_crit = {config.wCrit}</strong> (a-priori σ₀ = 1.0 temelinde ayrık Plane w_Yatay ve Height w_Düşey testleri). r_Yatay: 0–2, r_Düşey: 0–1.
             </span>
             {adjustmentResult.outliers.length > 0 && onExcludeOutliersAndReAdjust && (
               <button
@@ -615,7 +666,6 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
       {selectedSubTab === 'ellipses' && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-            {/* Table of Error Ellipses (2 Columns) */}
             <div className="lg:col-span-2 overflow-x-auto rounded-xl border border-slate-200">
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
@@ -626,16 +676,16 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                     <th className="py-2.5 px-3 text-right">c (Düşey Eksen, mm)</th>
                     <th className="py-2.5 px-3 text-right">Azimut θ (Gon)</th>
                     <th className="py-2.5 px-3 text-right">Düşey σ_H (mm)</th>
-                    <th className="py-2.5 px-3 text-center">Tolerans Kararı</th>
+                    <th className="py-2.5 px-3 text-left">Tolerans Kararı</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 font-mono">
+                <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                   {stationList.map((st) => {
                     const isFixed = hasFixedDatum && st.isFixed.x && st.isFixed.y && st.isFixed.z;
                     const a = st.semiMajor ?? 0;
                     const b = st.semiMinor ?? 0;
                     const c = st.semiAxisC ?? 0;
-                    const isSelected = st.id === (activeStation?.id);
+                    const isSelected = st.id === activeStation?.id;
                     const isWithinLimit = a <= (config.horizontalTolerance * 1000 || 30);
 
                     return (
@@ -646,35 +696,30 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                           isSelected ? 'bg-sky-50 font-bold' : 'hover:bg-slate-50'
                         }`}
                       >
-                        <td className="py-2.5 px-3 font-sans text-slate-900 flex items-center gap-1.5">
-                          <div className={`w-2 h-2 rounded-full ${isFixed ? 'bg-rose-500' : 'bg-emerald-500'}`} />
-                          <span>{st.name}</span>
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-bold text-sky-800">
+                        <td className="py-2.5 px-3 font-sans text-slate-900 font-semibold">{st.name}</td>
+                        <td className="py-2.5 px-3 text-right font-bold text-sky-900">
                           {isFixed ? '0.0 (Sabit)' : a.toFixed(1)}
                         </td>
                         <td className="py-2.5 px-3 text-right text-slate-700">
                           {isFixed ? '0.0 (Sabit)' : b.toFixed(1)}
                         </td>
-                        <td className="py-2.5 px-3 text-right text-indigo-700 font-semibold">
+                        <td className="py-2.5 px-3 text-right text-indigo-800 font-semibold">
                           {isFixed ? '0.0' : c.toFixed(1)}
                         </td>
                         <td className="py-2.5 px-3 text-right text-slate-700">
-                          {isFixed ? '-' : (st.ellipseAzimuth ?? 0).toFixed(2)}
+                          {isFixed ? '—' : (st.ellipseAzimuth ?? 0).toFixed(2)}
                         </td>
                         <td className="py-2.5 px-3 text-right font-bold text-slate-900">
                           {isFixed ? '0.0' : (st.sigmaH ?? 0).toFixed(1)}
                         </td>
-                        <td className="py-2.5 px-3 text-center font-sans">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              isFixed || isWithinLimit
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-rose-100 text-rose-800'
-                            }`}
-                          >
-                            {isFixed ? 'REFERANS' : isWithinLimit ? '< 30 mm (UYGUN)' : 'SINIR AŞILDI'}
-                          </span>
+                        <td className="py-2.5 px-3 font-sans text-[11px] font-bold">
+                          {isFixed ? (
+                            <span className="text-slate-700">● REFERANS</span>
+                          ) : isWithinLimit ? (
+                            <span className="text-emerald-700">● &lt; 30 mm (UYGUN)</span>
+                          ) : (
+                            <span className="text-rose-700">✖ SINIR AŞILDI</span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -683,43 +728,33 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
               </table>
             </div>
 
-            {/* Interactive SVG Ellipse Visualizer (1 Column) */}
-            <div className="bg-slate-900 text-white rounded-xl p-4 flex flex-col justify-between shadow-sm border border-slate-800">
+            {/* Interactive SVG Ellipse Visualizer */}
+            <div className="bg-slate-900 text-white rounded-xl p-4 flex flex-col justify-between border border-slate-800">
               <div>
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2.5 mb-3">
                   <div className="flex items-center gap-2">
                     <Compass className="w-4 h-4 text-sky-400" />
                     <span className="text-xs font-bold text-slate-200">
-                      2D Hata Elipsi Görseli: {activeStation?.name || 'Seçiniz'}
+                      2D Hata Elipsi: {activeStation?.name || 'Seçiniz'}
                     </span>
                   </div>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-800">
-                    %95 Güven
-                  </span>
+                  <span className="text-[10px] font-mono text-sky-300">%95 Güven</span>
                 </div>
 
                 {activeStation ? (
                   <div className="space-y-3">
-                    {/* SVG Graphic */}
                     <div className="w-full flex items-center justify-center p-2 bg-slate-950/60 rounded-xl border border-slate-800/80">
                       <svg width="200" height="200" viewBox="-100 -100 200 200" className="overflow-visible">
-                        {/* Axes */}
                         <line x1="-90" y1="0" x2="90" y2="0" stroke="#334155" strokeWidth="1" strokeDasharray="3 3" />
                         <line x1="0" y1="-90" x2="0" y2="90" stroke="#334155" strokeWidth="1" strokeDasharray="3 3" />
                         <text x="75" y="-5" fill="#64748b" fontSize="9" fontFamily="monospace">DOĞU (E)</text>
                         <text x="5" y="-75" fill="#64748b" fontSize="9" fontFamily="monospace">KUZEY (N)</text>
-
-                        {/* Coordinate Center Dot */}
                         <circle cx="0" cy="0" r="3" fill="#38bdf8" />
-
-                        {/* Error Ellipse */}
                         {(() => {
                           const a = Math.max(8, Math.min(80, (activeStation.semiMajor || 15) * 2.5));
                           const b = Math.max(5, Math.min(75, (activeStation.semiMinor || 8) * 2.5));
                           const gon = activeStation.ellipseAzimuth || 0;
                           const deg = (gon * 360) / 400;
-                          // In math SVG: North is up (-Y), East is right (+X)
-                          // Azimuth 0 is North. Rotation angle = deg - 90
                           const rot = deg - 90;
 
                           return (
@@ -741,8 +776,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                       </svg>
                     </div>
 
-                    {/* Numeric Specs */}
-                    <div className="grid grid-cols-2 gap-2 text-[11px] font-mono pt-1">
+                    <div className="grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums pt-1">
                       <div className="p-2 bg-slate-800/80 rounded-lg">
                         <span className="text-slate-400 block text-[9px]">YARI BÜYÜK (a)</span>
                         <span className="font-bold text-sky-300">{(activeStation.semiMajor ?? 0).toFixed(1)} mm</span>
@@ -756,7 +790,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                         <span className="font-bold text-amber-300">{(activeStation.ellipseAzimuth ?? 0).toFixed(2)} Gon</span>
                       </div>
                       <div className="p-2 bg-slate-800/80 rounded-lg">
-                        <span className="text-slate-400 block text-[9px]">3D DÜŞEY EKSEN (c)</span>
+                        <span className="text-slate-400 block text-[9px]">DÜŞEY EKSEN (c)</span>
                         <span className="font-bold text-indigo-300">{(activeStation.semiAxisC ?? 0).toFixed(1)} mm</span>
                       </div>
                     </div>
@@ -765,60 +799,136 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
               </div>
 
               <div className="text-[10px] text-slate-400 mt-2 border-t border-slate-800 pt-2 text-center">
-                Sol tablodan istediğiniz noktaya tıklayarak elips yönelimini inceleyebilirsiniz.
+                Sol tablodan noktaya tıklayarak hata elipsini inceleyebilirsiniz.
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* SubTab 4: DynAdjust Matrix & System Inspector */}
+      {/* SubTab 4: Separated Plane + Height Matrix Diagnostics */}
       {selectedSubTab === 'matrix' && (
         <div className="space-y-4">
-          {/* Matrix Dimension & Topology Cards */}
+          {/* Overall Combined Topology Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-              <span className="text-slate-400 text-[10px] font-bold uppercase block">Tasarım Matrisi A</span>
-              <div className="text-base font-black text-slate-900 mt-0.5 font-mono">
+              <span className="text-slate-500 text-[10px] font-bold uppercase block">Toplam Bilinmeyen / Defekt</span>
+              <div className="text-base font-bold text-slate-900 mt-0.5 font-mono tabular-nums">
+                {totalUnknowns} / {datumDefect} / {independentUnknowns}
+              </div>
+              <span className="text-[10px] text-slate-500">
+                3n Bilinmeyen · 3 Defekt · (3n−3) Bağımsız
+              </span>
+            </div>
+
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+              <span className="text-slate-500 text-[10px] font-bold uppercase block">Tasarım Matrisi A (Toplam)</span>
+              <div className="text-base font-bold text-slate-900 mt-0.5 font-mono tabular-nums">
                 {adjustmentResult.totalObservations} &times; {adjustmentResult.totalUnknowns}
               </div>
-              <span className="text-[10px] text-slate-500">
-                {diag?.numNonZeroA ?? adjustmentResult.totalObservations * 2} sıfır-olmayan (%{(diag?.sparsityPercent ?? 0).toFixed(1)} seyreklik)
+              <span className="text-[10px] text-slate-500 font-mono tabular-nums">
+                %{(diag?.sparsityPercent ?? 0).toFixed(1)} seyreklik · İterasyon: {adjustmentResult.iterations}
               </span>
             </div>
 
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-              <span className="text-slate-400 text-[10px] font-bold uppercase block">Normal Matris N⁺ (İz Min.)</span>
-              <div className="text-base font-black text-slate-900 mt-0.5 font-mono">
-                {adjustmentResult.totalUnknowns} &times; {adjustmentResult.totalUnknowns}
+              <span className="text-slate-500 text-[10px] font-bold uppercase block">Normal Matris Kondisyon κ(N⁺)</span>
+              <div className="text-base font-bold text-slate-900 mt-0.5 font-mono tabular-nums">
+                {diag ? diag.conditionNumberN.toFixed(2) : '—'}
               </div>
-              <span className="text-[10px] text-indigo-600 font-semibold">
-                Kondisyon &kappa;(N): {diag ? diag.conditionNumberN.toFixed(2) : '—'}
+              <span className="text-[10px] text-slate-500 font-mono tabular-nums">
+                Maks. Düzeltme: {adjustmentResult.maxDisplacementMm.toFixed(3)} mm
               </span>
             </div>
 
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-              <span className="text-slate-400 text-[10px] font-bold uppercase block">Gözlem Ağırlık Matrisi P</span>
-              <div className="text-base font-black text-slate-900 mt-0.5 font-mono">
-                {adjustmentResult.totalObservations} &times; {adjustmentResult.totalObservations}
+              <span className="text-slate-500 text-[10px] font-bold uppercase block">Ortalama Fazlalık r̄</span>
+              <div className="text-base font-bold text-slate-900 mt-0.5 font-mono tabular-nums">
+                {diag ? diag.averageRedundancy.toFixed(3) : '—'}
               </div>
-              <span className="text-[10px] text-emerald-600 font-semibold">
-                Blok Köşegen (3&times;3 DD Kovaryans Tersleri)
-              </span>
-            </div>
-
-            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-              <span className="text-slate-400 text-[10px] font-bold uppercase block">Ortalama Fazlalık r̄</span>
-              <div className="text-base font-black text-slate-900 mt-0.5 font-mono">
-                {diag ? diag.averageRedundancy.toFixed(3) : (adjustmentResult.dof / Math.max(1, adjustmentResult.totalObservations)).toFixed(3)}
-              </div>
-              <span className="text-[10px] text-slate-500">
+              <span className="text-[10px] text-slate-500 font-mono tabular-nums">
                 Maks. Korelasyon ρ: {diag ? diag.maxCorrelation.toFixed(3) : '—'}
               </span>
             </div>
           </div>
 
+          {/* Separated 2D Plane vs 1D Height Matrix Breakdown */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="p-4 bg-white rounded-xl border border-slate-200 space-y-2">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <span className="font-bold text-slate-900">2D Plane (Yatay E, N) Alt Sistemi</span>
+                <span className="font-mono text-[11px] text-slate-500">Defekt: 2 (Öteleme E, N)</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 font-mono tabular-nums text-[11px]">
+                <div>
+                  <span className="text-slate-500 font-sans block text-[10px]">Tasarım Matrisi A_plane</span>
+                  <strong className="text-slate-900">
+                    {diag?.planeMatrix?.rowsA ?? planeStats?.totalObservations ?? 0} &times;{' '}
+                    {diag?.planeMatrix?.colsA ?? planeStats?.totalUnknowns ?? 0}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 font-sans block text-[10px]">Yatay DOF / Bağımsız</span>
+                  <strong className="text-slate-900">
+                    {planeStats?.dof ?? 0} / {planeStats?.independentUnknowns ?? 0}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 font-sans block text-[10px]">Kondisyon κ(N_plane⁺)</span>
+                  <strong className="text-slate-900">
+                    {diag?.planeMatrix ? diag.planeMatrix.conditionNumberN.toFixed(2) : '—'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 font-sans block text-[10px]">Ortalama Yatay r̄</span>
+                  <strong className="text-slate-900">
+                    {diag?.planeMatrix ? diag.planeMatrix.averageRedundancy.toFixed(3) : '—'}
+                  </strong>
+                </div>
+              </div>
+            </div>
 
+            <div className="p-4 bg-white rounded-xl border border-slate-200 space-y-2">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <span className="font-bold text-slate-900">1D Height (Düşey h) Alt Sistemi</span>
+                <span className="font-mono text-[11px] text-slate-500">Defekt: 1 (Öteleme h)</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 font-mono tabular-nums text-[11px]">
+                <div>
+                  <span className="text-slate-500 font-sans block text-[10px]">Tasarım Matrisi A_height</span>
+                  <strong className="text-slate-900">
+                    {diag?.heightMatrix?.rowsA ?? heightStats?.totalObservations ?? 0} &times;{' '}
+                    {diag?.heightMatrix?.colsA ?? heightStats?.totalUnknowns ?? 0}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 font-sans block text-[10px]">Düşey DOF / Bağımsız</span>
+                  <strong className="text-slate-900">
+                    {heightStats?.dof ?? 0} / {heightStats?.independentUnknowns ?? 0}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 font-sans block text-[10px]">Kondisyon κ(N_height⁺)</span>
+                  <strong className="text-slate-900">
+                    {diag?.heightMatrix ? diag.heightMatrix.conditionNumberN.toFixed(2) : '—'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 font-sans block text-[10px]">Ortalama Düşey r̄</span>
+                  <strong className="text-slate-900">
+                    {diag?.heightMatrix ? diag.heightMatrix.averageRedundancy.toFixed(3) : '—'}
+                  </strong>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600 flex items-start gap-2">
+            <Sliders className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+            <span>
+              Ağırlık matrisi <strong className="font-mono">P</strong>, her bazın 3&times;3 ECEF kovaryans matrisinin yerel topocentrik <strong className="font-mono">(E, N, U)</strong> çerçevesine dönüştürülmesiyle elde edilen 2&times;2 Yatay (<strong className="font-mono">C_EN⁻¹</strong>) ve 1&times;1 Düşey (<strong className="font-mono">C_U⁻¹</strong>) bloklarından oluşur.
+            </span>
+          </div>
         </div>
       )}
     </div>

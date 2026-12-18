@@ -225,8 +225,10 @@ export default function App() {
             ...prev,
             ...res.stations,
           }));
+          const planeUwe = res.planeStats?.uwe ?? res.sigma0Aposteriori;
+          const heightUwe = res.heightStats?.uwe ?? res.sigma0Aposteriori;
           showToast(
-            `İz Minimizasyonlu 3D Serbest Ağ Dengelemesi tamamlandı! σ₀: ${res.sigma0Aposteriori.toFixed(4)}`
+            `Plane + Height (2D+1D) Serbest Ağ Dengelemesi tamamlandı! Plane UWE: ${planeUwe.toFixed(4)} · Height UWE: ${heightUwe.toFixed(4)}`
           );
         } else {
           showToast('Dengeleme için ağ bağlantısını ve aktif bazları kontrol ediniz.');
