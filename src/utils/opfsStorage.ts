@@ -465,5 +465,5 @@ export async function listAtxFilesInOpfs(): Promise<string[]> {
   idbList.forEach((r) => names.add(r.name));
   const opfsList = await opfsListFiles(ATX_DIR_NAME);
   opfsList.forEach((r) => names.add(r.name));
-  return Array.from(names);
+  return Array.from(names).filter((n) => n !== '__rtklib_merged.atx');
 }

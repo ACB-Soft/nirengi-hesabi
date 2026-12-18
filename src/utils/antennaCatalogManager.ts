@@ -576,7 +576,7 @@ function normalizeModel20ForAntex(rawModel: string): string {
 }
 
 function antexHeaderLine(data: string, label: string): string {
-  return data.slice(0, 60).padEnd(60, ' ') + label;
+  return (data.slice(0, 60).padEnd(60, ' ') + label).padEnd(80, ' ');
 }
 
 /**

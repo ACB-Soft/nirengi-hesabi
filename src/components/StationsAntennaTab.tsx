@@ -54,10 +54,11 @@ import {
   getCachedFilesRecord,
   loadRinexFileFromOpfs,
   saveSp3FileToOpfs,
-  listAtxFilesInOpfs,
-  loadAtxFileFromOpfs,
 } from '../utils/opfsStorage';
-import { listAntexTypes, normalizeAntexType } from '../rtklib';
+import {
+  loadAllAntexTypesFromOpfs,
+  toFixedAntexType20,
+} from '../utils/antexMerger';
 import { ProjectNavFileRef } from '../utils/projectStorage';
 import {
   getAllKnownAntennas,
@@ -126,6 +127,7 @@ interface Props {
     navFileRefs?: ProjectNavFileRef[]
   ) => void;
   onAtxFilesSaved?: (fileNames: string[]) => void;
+  uploadedAtxFiles?: string[];
 }
 
 export const StationsAntennaTab: React.FC<Props> = ({
@@ -152,6 +154,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
   onUploadNavFile: _onUploadNavFile,
   onNavFilesParsed,
   onAtxFilesSaved,
+  uploadedAtxFiles = [],
 }) => {
   const [isConfigOpen, setIsConfigOpen] = useState(false);
   const [isQcModalOpen, setIsQcModalOpen] = useState(false);
@@ -230,16 +233,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
     let cancelled = false;
     (async () => {
       try {
-        const names = await listAtxFilesInOpfs();
-        const combined = new Set<string>();
-        for (const name of names) {
-          const f = await loadAtxFileFromOpfs(name);
-          if (!f) continue;
-          const text = await f.text();
-          for (const t of listAntexTypes(text)) {
-            combined.add(t);
-          }
-        }
+        const combined = await loadAllAntexTypesFromOpfs();
         if (!cancelled) setLoadedAtxTypes(combined);
       } catch {
         if (!cancelled) setLoadedAtxTypes(new Set());
@@ -248,7 +242,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [catalogVersion]);
+  }, [catalogVersion, uploadedAtxFiles]);
 
   // Uncalibrated stations list (stations with isCalibrated === false or missing calibration)
   const uncalibratedStations = useMemo(() => {
@@ -1316,7 +1310,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
                       {/* 6b. ATX Durumu */}
                       <td className="py-2 px-1.5 text-center border border-slate-200 whitespace-nowrap">
                         {(() => {
-                          const normType = normalizeAntexType(st.antenna?.rawRinexModel || st.antenna?.model || '');
+                          const normType = toFixedAntexType20(st.antenna?.rawRinexModel || st.antenna?.model || '');
                           const inAtx = !!normType && loadedAtxTypes.has(normType);
                           return inAtx ? (
                             <span

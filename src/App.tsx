@@ -52,6 +52,10 @@ import {
 import {
   getBlockedDurationStations,
 } from './utils/gnssQcGates';
+import {
+  prepareMergedAtxFileForRtklib,
+  prepareStationsForRtklib,
+} from './utils/antexMerger';
 import { ImportArchiveResult } from './utils/projectArchiveManager';
 
 import { StationsAntennaTab } from './components/StationsAntennaTab';
@@ -322,21 +326,25 @@ export default function App() {
       showToast('Baz çözümü için en az bir RINEX navigasyon (.nav/.n/.g) dosyası yükleyiniz.');
       return;
     }
-    if (uploadedAtxFiles.length === 0) {
-      showToast('Baz çözümü için IGS ANTEX (igs20.atx) dosyası yükleyin.');
-      return;
-    }
-
     setIsWorkerProcessing(true);
     setWorkerProgress(null);
     setBaselineFailures([]);
     try {
+      const mergedAtx = await prepareMergedAtxFileForRtklib(uploadedAtxFiles);
+      if (!mergedAtx.atxFileName) {
+        showToast('Baz çözümü için IGS ANTEX (igs20.atx) dosyası yükleyin.');
+        return;
+      }
+      if (mergedAtx.usedFiles.length > 0) {
+        setUploadedAtxFiles((prev) => Array.from(new Set([...mergedAtx.usedFiles, ...prev])));
+      }
+      const rtkStations = prepareStationsForRtklib(stations);
       const { baselines: solved, failures } = await batchProcessNetworkBaselinesRtklib(
-        stations,
+        rtkStations,
         {
           navFileNames: loadedNavFiles,
           sp3FileNames: loadedSp3File ? [loadedSp3File.fileName] : [],
-          atxFileName: uploadedAtxFiles[0],
+          atxFileName: mergedAtx.atxFileName,
           elevationMaskDeg: config.elevationMask,
           systems:
             config.satelliteSystems === 'GPS Only'
@@ -1172,6 +1180,7 @@ export default function App() {
             onUploadNavFile={handleUploadNavFile}
             onNavFilesParsed={handleNavFilesParsed}
             onAtxFilesSaved={handleAtxFilesSaved}
+            uploadedAtxFiles={uploadedAtxFiles}
           />
         )}
 

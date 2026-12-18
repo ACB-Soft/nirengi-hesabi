@@ -36,6 +36,10 @@ import {
   formatDurationHoursMinutes,
 } from '../utils/gnssQcGates';
 import { saveSp3FileToOpfs } from '../utils/opfsStorage';
+import {
+  prepareMergedAtxFileForRtklib,
+  prepareStationsForRtklib,
+} from '../utils/antexMerger';
 
 interface Props {
   baselines: BaselineVector[];
@@ -214,12 +218,18 @@ export const BaselinesTab: React.FC<Props> = ({
     setSingleSolution(null);
     setSingleFailure(null);
     try {
+      const mergedAtx = await prepareMergedAtxFileForRtklib(uploadedAtxFiles);
+      if (!mergedAtx.atxFileName) {
+        setSingleFailure('Baz çözümü için IGS ANTEX (igs20.atx) dosyası yükleyin.');
+        return;
+      }
+      const rtkStations = prepareStationsForRtklib({ [st1.id]: st1, [st2.id]: st2 });
       const res = await batchProcessNetworkBaselinesRtklib(
-        { [st1.id]: st1, [st2.id]: st2 },
+        rtkStations,
         {
           navFileNames: loadedNavFiles,
           sp3FileNames: loadedSp3File ? [loadedSp3File.fileName] : [],
-          atxFileName: uploadedAtxFiles[0],
+          atxFileName: mergedAtx.atxFileName,
           elevationMaskDeg: elevationMask,
           systems:
             config?.satelliteSystems === 'GPS Only'
@@ -253,8 +263,11 @@ export const BaselinesTab: React.FC<Props> = ({
       return;
     }
     if (!hasAtxFile) {
-      setSolverNotice('Baz çözümü için IGS ANTEX (igs20.atx) dosyası yükleyin.');
-      return;
+      const mergedCheck = await prepareMergedAtxFileForRtklib(uploadedAtxFiles);
+      if (!mergedCheck.atxFileName) {
+        setSolverNotice('Baz çözümü için IGS ANTEX (igs20.atx) dosyası yükleyin.');
+        return;
+      }
     }
     setSolverNotice(null);
     setIsSolverModalOpen(true);
