@@ -277,33 +277,31 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
           {adjustmentResult.processingStandards && (
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
               <div>
-                <span className="text-slate-500 block text-[10px] font-semibold">Yörünge Kaynağı</span>
-                <strong className="text-slate-900 font-mono">IGS .{adjustmentResult.processingStandards.orbitSource}</strong>
+                <span className="text-slate-500 block text-[10px] font-semibold">Yazılım / Motor</span>
+                <strong className="text-slate-900 font-mono">{adjustmentResult.processingStandards.software || 'RTKLIB-EX 2.5.1 (WebAssembly)'}</strong>
               </div>
               <div>
-                <span className="text-slate-500 block text-[10px] font-semibold">Troposfer Modeli</span>
+                <span className="text-slate-500 block text-[10px] font-semibold">Yörünge Kaynağı</span>
+                <strong className="text-slate-900 font-mono">{adjustmentResult.processingStandards.orbitSource}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block text-[10px] font-semibold">Frekans / Atmosfer</span>
                 <strong className="text-slate-900">{adjustmentResult.processingStandards.tropoModel}</strong>
               </div>
               <div>
                 <span className="text-slate-500 block text-[10px] font-semibold">Katı Yer Gelgiti</span>
                 <strong className="text-slate-900">
-                  {adjustmentResult.processingStandards.solidEarthTide ? 'IERS Degree-2' : 'Kapalı'}
+                  {adjustmentResult.processingStandards.solidEarthTide ? 'Aktif' : 'Kapalı'}
                 </strong>
               </div>
               <div>
-                <span className="text-slate-500 block text-[10px] font-semibold">Anten Kalibrasyonu</span>
-                <strong className="text-slate-900">{adjustmentResult.processingStandards.antexSource}</strong>
+                <span className="text-slate-500 block text-[10px] font-semibold">Yükseklik Maskesi</span>
+                <strong className="text-slate-900 font-mono">{adjustmentResult.processingStandards.elevationMaskDeg}°</strong>
               </div>
               <div>
                 <span className="text-slate-500 block text-[10px] font-semibold">Gözlem Epoku</span>
                 <strong className="text-slate-900 font-mono tabular-nums">
                   {adjustmentResult.observationEpoch ? adjustmentResult.observationEpoch.toFixed(3) : '—'}
-                </strong>
-              </div>
-              <div>
-                <span className="text-slate-500 block text-[10px] font-semibold">Ağırlık Düşümü (&lt;%50)</span>
-                <strong className="text-slate-900 font-mono tabular-nums">
-                  {adjustmentResult.processingStandards.downweightedBaselineCount} Baz
                 </strong>
               </div>
             </div>
@@ -566,7 +564,6 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                   <th className="py-2.5 px-3">Baz ID</th>
                   <th className="py-2.5 px-3">Güzergah</th>
                   <th className="py-2.5 px-3 text-right">Uzunluk (m)</th>
-                  <th className="py-2.5 px-3 text-right">% Fixed</th>
                   <th className="py-2.5 px-3 text-right" title="Kuzey (Plane) kalıntısı">vN (mm)</th>
                   <th className="py-2.5 px-3 text-right" title="Doğu (Plane) kalıntısı">vE (mm)</th>
                   <th className="py-2.5 px-3 text-right" title="Elipsoidal Yükseklik (Height) kalıntısı">vHt (mm)</th>
@@ -603,11 +600,6 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                         {b.fromId} &rarr; {b.toId}
                       </td>
                       <td className="py-2.5 px-3 text-right text-slate-700">{b.length.toFixed(2)}</td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        <span className={b.lowAmbiguityDownweighted ? 'text-amber-700 font-bold' : 'text-slate-700'}>
-                          {b.fixedAmbiguityPct !== undefined ? `%${b.fixedAmbiguityPct.toFixed(0)}` : '—'}
-                        </span>
-                      </td>
                       <td className="py-2.5 px-3 text-right text-slate-700">{(b.vN ?? 0).toFixed(1)}</td>
                       <td className="py-2.5 px-3 text-right text-slate-700">{(b.vE ?? 0).toFixed(1)}</td>
                       <td className="py-2.5 px-3 text-right text-slate-700">{(b.vHt ?? 0).toFixed(1)}</td>

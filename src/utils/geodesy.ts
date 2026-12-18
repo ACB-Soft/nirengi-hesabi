@@ -73,8 +73,8 @@ export function getIgsProductDetails(dateStr?: string, epochDecimal?: number): I
   // Rapid (IGR): ~17-41 hours latency (< 2.5 cm orbit accuracy)
   // Ultra-Rapid (IGU): Real-time / hourly (< 3-5 cm orbit accuracy)
   let productType: 'FINAL' | 'RAPID' | 'ULTRA_RAPID' = 'FINAL';
-  let accuracyEstimate = '< 2.0 cm (En Yüksek / AUSPOS & Bernese Standardı)';
-  let recommendationText = 'IGS Final Yörünge ürünü mevcut. Bernese/AUSPOS düzeyinde en yüksek hassasiyet.';
+  let accuracyEstimate = '< 2.5 cm (IGS Final Yörünge)';
+  let recommendationText = 'IGS Final Yörünge ürünü mevcut.';
 
   let legacyPrefix = 'igs';
   let modernPrefix = 'IGS0OPSFIN';
@@ -1602,18 +1602,7 @@ export function perform3DNetworkAdjustment(
         let qyz = b.qyz && !isNaN(b.qyz) ? b.qyz : 0;
         let qzx = b.qzx && !isNaN(b.qzx) ? b.qzx : 0;
 
-        if (b.fixedAmbiguityPct !== undefined && b.fixedAmbiguityPct < 50) {
-          const covScale = Math.min(16.0, Math.max(4.0, Math.pow(50.0 / Math.max(10.0, b.fixedAmbiguityPct), 2)));
-          qxx *= covScale;
-          qyy *= covScale;
-          qzz *= covScale;
-          qxy *= covScale;
-          qyz *= covScale;
-          qzx *= covScale;
-          b.lowAmbiguityDownweighted = true;
-        } else {
-          b.lowAmbiguityDownweighted = false;
-        }
+        b.lowAmbiguityDownweighted = false;
 
         Q_xyz_blocks.push([
           [qxx, qxy, qzx],
@@ -2231,21 +2220,11 @@ export function perform3DNetworkAdjustment(
       const ellipseAzimuthGon = degToGon(radToDeg(thetaRad));
       const sigmaH_mm = Math.sqrt(varU) * 1.96 * 1000.0;
 
-      // AUSPOS-style 95% Positional Uncertainty
-      const stDurationMin = getStationDurationMinutes(origSt);
-      const connBaselines = activeBaselines.filter((b) => b.fromId === id || b.toId === id);
-      const ambPcts = connBaselines
-        .map((b) => b.fixedAmbiguityPct)
-        .filter((v): v is number => v !== undefined && isFinite(v));
-      const avgAmbPct = ambPcts.length > 0 ? ambPcts.reduce((a, b) => a + b, 0) / ambPcts.length : 100;
-      const durScale = stDurationMin >= 360 ? 1.0 : stDurationMin >= 120 ? 1.15 : 1.35;
-      const ambScale = avgAmbPct < 50 ? 1.35 : avgAmbPct < 70 ? 1.15 : 1.0;
-      const kEmp = durScale * ambScale;
-
-      const puEast95Mm = Math.round(sigmaEast_mm * 1.96 * kEmp * 10) / 10;
-      const puNorth95Mm = Math.round(sigmaNorth_mm * 1.96 * kEmp * 10) / 10;
-      const puHorizontal95Mm = Math.round(semiMajorM * 1000.0 * kEmp * 10) / 10;
-      const puVertical95Mm = Math.round(sigmaUp_mm * 1.96 * kEmp * 10) / 10;
+      // 95% Positional Uncertainty from formal adjusted covariances
+      const puEast95Mm = Math.round(sigmaEast_mm * 1.96 * 10) / 10;
+      const puNorth95Mm = Math.round(sigmaNorth_mm * 1.96 * 10) / 10;
+      const puHorizontal95Mm = Math.round(semiMajorM * 1000.0 * 10) / 10;
+      const puVertical95Mm = Math.round(sigmaUp_mm * 1.96 * 10) / 10;
 
       const isSlant = origSt.antenna?.heightType === 'slant';
       const apcCalc = calculateAntennaPhaseCenterHeight(
@@ -2321,19 +2300,21 @@ export function perform3DNetworkAdjustment(
       };
     });
 
-    const downweightedCount = activeBaselines.filter((b) => b.lowAmbiguityDownweighted).length;
-    const zwdKm = config.zwdThresholdKm ?? 15;
+    const orbitSources = Array.from(new Set(activeBaselines.map((b) => b.orbitSource).filter(Boolean)));
+    const resolvedOrbit: 'SP3' | 'NAV' | '—' =
+      orbitSources.includes('SP3') ? 'SP3' : orbitSources.includes('NAV') ? 'NAV' : '—';
+    const freqModes = Array.from(new Set(activeBaselines.map((b) => b.frequencyMode).filter(Boolean)));
+    const anyTideApplied = activeBaselines.some((b) => b.tideCorrectionApplied);
     const hasCustomAtx = Object.values(inputStations).some((s) => s.antenna?.calibrationSource === 'CUSTOM_ATX');
     const processingStandards: ProcessingStandardsSummary = {
-      orbitSource: 'SP3',
-      tropoModel: `Saastamoinen (≤${zwdKm} km) / WET-GMF ΔZWD (>${zwdKm} km)`,
-      zwdThresholdKm: zwdKm,
-      solidEarthTide: config.enableSolidEarthTide !== false,
-      antexSource: hasCustomAtx ? 'IGS / NOAA ANTCAL + Özel ANTEX (.atx)' : 'IGS / NOAA ANTCAL Mutlak Kalibrasyon',
+      orbitSource: resolvedOrbit,
+      tropoModel: freqModes.length > 0 ? freqModes.join(' / ') : '—',
+      solidEarthTide: anyTideApplied,
+      antexSource: hasCustomAtx ? 'Kullanıcı ANTEX (.atx)' : '—',
       elevationMaskDeg: config.elevationMask ?? 10,
       minSessionMin: config.minSessionMinutes ?? 60,
-      freqStrategy: config.satelliteSystems === 'GPS Only' ? 'L1' : 'L1+L2 / İyonosfer-Bağımsız LC (>15 km)',
-      downweightedBaselineCount: downweightedCount,
+      freqStrategy: freqModes.length > 0 ? freqModes.join(' / ') : '—',
+      software: 'RTKLIB-EX 2.5.1 (WebAssembly)',
     };
 
     return {
@@ -2486,8 +2467,9 @@ export function exportAdjustmentToExcel(
     ['Ki-Kare Testi (95% Güven)', adjResult.chiSquareTest.passed ? 'GEÇTİ (Uyumlu)' : 'UYARI (Kritik Aralık Dışı)'],
     ['Baarda w-testi Kaba Hatalar', adjResult.outliers.length > 0 ? adjResult.outliers.join(', ') : 'Kaba Hata Tespit Edilmedi'],
     ['Gözlem Epoku', adjResult.observationEpoch !== undefined ? adjResult.observationEpoch.toFixed(4) : '-'],
-    ['Yörünge ve Fiziksel Modeller', `${adjResult.processingStandards?.orbitSource ?? 'SP3'} | ${adjResult.processingStandards?.tropoModel ?? 'Saastamoinen'} | Katı Yer Gelgiti: ${adjResult.processingStandards?.solidEarthTide ? 'Aktif' : 'Kapalı'}`],
-    ['Düşük Belirsizlik (<%50) Ağırlık Düşümü', `${adjResult.processingStandards?.downweightedBaselineCount ?? 0} Baz`],
+    ['Yazılım / Motor', adjResult.processingStandards?.software || 'RTKLIB-EX 2.5.1 (WebAssembly)'],
+    ['Yörünge ve Fiziksel Modeller', `${adjResult.processingStandards?.orbitSource ?? '—'} | ${adjResult.processingStandards?.tropoModel ?? '—'} | Katı Yer Gelgiti: ${adjResult.processingStandards?.solidEarthTide ? 'Aktif' : 'Kapalı'}`],
+    ['Yükseklik Maskesi', `${adjResult.processingStandards?.elevationMaskDeg ?? config.elevationMask}°`],
     ['Dengeleme Tarihi', new Date().toLocaleString('tr-TR')]
   );
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryData);
@@ -2570,10 +2552,7 @@ export function exportAdjustmentToExcel(
     'Bitiş',
     'Uzunluk (m)',
     'Çözüm',
-    'Belirsizlik (% Fixed)',
-    'Rölatif ZWD (mm)',
     'Katı Yer Gelgiti',
-    'Ağırlık Durumu',
     'dX Ölçü (m)',
     'dY Ölçü (m)',
     'dZ Ölçü (m)',
@@ -2596,10 +2575,7 @@ export function exportAdjustmentToExcel(
     b.toId,
     b.length.toFixed(3),
     b.solutionType,
-    b.fixedAmbiguityPct !== undefined ? b.fixedAmbiguityPct.toFixed(1) : '-',
-    b.zwdEstimatedMm !== undefined ? b.zwdEstimatedMm.toFixed(1) : '0.0',
-    b.tideCorrectionApplied ? 'IERS Uygulandı' : '-',
-    b.lowAmbiguityDownweighted ? 'Düşürüldü (<%50)' : 'Nominal',
+    b.tideCorrectionApplied ? 'Uygulandı' : '—',
     b.dX.toFixed(4),
     b.dY.toFixed(4),
     b.dZ.toFixed(4),

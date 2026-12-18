@@ -175,13 +175,13 @@ export const ReportExportTab: React.FC<Props> = ({
     if (adjustmentResult.processingStandards) {
       const ps = adjustmentResult.processingStandards;
       reportTxt += `HESAPLAMA STANDARTLARI VE MODELLER:\n`;
-      reportTxt += `Yörünge Kaynağı     : IGS .${ps.orbitSource} (Hassas Yörünge)\n`;
-      reportTxt += `Troposfer Modeli    : ${ps.tropoModel} (Eşik: ${ps.zwdThresholdKm} km)\n`;
-      reportTxt += `Katı Yer Gelgiti    : ${ps.solidEarthTide ? 'IERS Degree-2 Aktif' : 'Kapalı'}\n`;
+      reportTxt += `Yazılım / Motor     : ${ps.software || 'RTKLIB-EX 2.5.1 (WebAssembly)'}\n`;
+      reportTxt += `Yörünge Kaynağı     : ${ps.orbitSource}\n`;
+      reportTxt += `Frekans / Atmosfer  : ${ps.tropoModel}\n`;
+      reportTxt += `Katı Yer Gelgiti    : ${ps.solidEarthTide ? 'Aktif' : 'Kapalı'}\n`;
       reportTxt += `Anten Kalibrasyonu  : ${ps.antexSource}\n`;
       reportTxt += `Yükseklik Maskesi   : ${ps.elevationMaskDeg} Derece | Min. Oturum: ${ps.minSessionMin} dk\n`;
-      reportTxt += `Gözlem Epoku        : ${adjustmentResult.observationEpoch ? adjustmentResult.observationEpoch.toFixed(4) : 'Gözlem Epoku'}\n`;
-      reportTxt += `Düşük Belirsizlik   : ${ps.downweightedBaselineCount} baz (<%50) ağırlığı düşürüldü\n\n`;
+      reportTxt += `Gözlem Epoku        : ${adjustmentResult.observationEpoch ? adjustmentResult.observationEpoch.toFixed(4) : '—'}\n\n`;
     }
 
     reportTxt += `DENGELEME İSTATİSTİKLERİ:\n`;
@@ -260,7 +260,7 @@ export const ReportExportTab: React.FC<Props> = ({
 
     reportTxt += `\n--------------------------------------------------------------------------------\n`;
     reportTxt += `BAZ VEKTÖRLERİ VE DÜZELTME KALINTILARI:\n`;
-    reportTxt += `BazID       Başlangıç->Bitiş     Uzunluk(m)    dX(m)       dY(m)       dZ(m)     %Fix    vN(mm)   vE(mm)  vHt(mm)  vMek(mm)  wPln   wHgt  wMaks\n`;
+    reportTxt += `BazID       Başlangıç->Bitiş     Uzunluk(m)    dX(m)       dY(m)       dZ(m)    Çözüm   vN(mm)   vE(mm)  vHt(mm)  vMek(mm)  wPln   wHgt  wMaks\n`;
     reportTxt += `--------------------------------------------------------------------------------\n`;
 
     adjustmentResult.baselines.forEach((b) => {
@@ -270,7 +270,7 @@ export const ReportExportTab: React.FC<Props> = ({
       const dx = b.dX.toFixed(3).padStart(11);
       const dy = b.dY.toFixed(3).padStart(11);
       const dz = b.dZ.toFixed(3).padStart(11);
-      const fx = (b.fixedAmbiguityPct !== undefined ? `${b.fixedAmbiguityPct.toFixed(0)}%` : '-').padStart(7);
+      const st = b.solutionType.padStart(7);
       const vn = (b.vN ?? 0).toFixed(1).padStart(8);
       const ve = (b.vE ?? 0).toFixed(1).padStart(8);
       const vht = (b.vHt ?? 0).toFixed(1).padStart(8);
@@ -279,7 +279,7 @@ export const ReportExportTab: React.FC<Props> = ({
       const wh = (b.wHeight ?? 0).toFixed(2).padStart(6);
       const wt = (b.wTest ?? 0).toFixed(2).padStart(6);
 
-      reportTxt += `${id} ${route} ${len} ${dx} ${dy} ${dz} ${fx} ${vn} ${ve} ${vht} ${vm} ${wp} ${wh} ${wt}\n`;
+      reportTxt += `${id} ${route} ${len} ${dx} ${dy} ${dz} ${st} ${vn} ${ve} ${vht} ${vm} ${wp} ${wh} ${wt}\n`;
     });
 
     const blob = new Blob([reportTxt], { type: 'text/plain;charset=utf-8' });
@@ -789,32 +789,32 @@ export const ReportExportTab: React.FC<Props> = ({
                 <span>Hesaplama Standartları ve Kullanılan Modeller</span>
               </span>
               <span className="text-[10px] font-mono text-slate-500">
-                Çift Farklı Bağlı Ağ &bull; IERS 2010
+                {adjustmentResult.processingStandards.software || 'RTKLIB-EX 2.5.1 (WebAssembly)'}
               </span>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
               <div>
-                <span className="text-slate-500 block text-[10px]">Yörünge / Saat:</span>
-                <strong className="text-slate-900 font-mono">IGS .{adjustmentResult.processingStandards.orbitSource} (Hassas Yörünge)</strong>
+                <span className="text-slate-500 block text-[10px]">Yörünge Kaynağı:</span>
+                <strong className="text-slate-900 font-mono">{adjustmentResult.processingStandards.orbitSource}</strong>
               </div>
               <div>
-                <span className="text-slate-500 block text-[10px]">Troposfer &amp; Eşlik:</span>
+                <span className="text-slate-500 block text-[10px]">Frekans / Atmosfer:</span>
                 <strong className="text-slate-900">{adjustmentResult.processingStandards.tropoModel}</strong>
               </div>
               <div>
                 <span className="text-slate-500 block text-[10px]">Katı Yer Gelgiti:</span>
                 <strong className="text-slate-900">
-                  {adjustmentResult.processingStandards.solidEarthTide ? 'IERS Degree-2 Aktif' : 'Kapalı'}
+                  {adjustmentResult.processingStandards.solidEarthTide ? 'Aktif' : 'Kapalı'}
                 </strong>
               </div>
               <div>
-                <span className="text-slate-500 block text-[10px]">Anten &amp; Gözlem Epoku:</span>
+                <span className="text-slate-500 block text-[10px]">Yükseklik Maskesi &amp; Epok:</span>
                 <strong className="text-slate-900 font-mono">
-                  {adjustmentResult.processingStandards.antexSource} &bull;{' '}
+                  {adjustmentResult.processingStandards.elevationMaskDeg}° &bull;{' '}
                   {adjustmentResult.observationEpoch
                     ? adjustmentResult.observationEpoch.toFixed(3)
-                    : 'Gözlem Epoku'}
+                    : '—'}
                 </strong>
               </div>
             </div>
@@ -858,7 +858,7 @@ export const ReportExportTab: React.FC<Props> = ({
                   <span className="flex items-center gap-1"><span className="text-emerald-700 font-bold">▲</span> Sabit / CORS</span>
                   <span className="flex items-center gap-1"><span className="text-sky-700 font-bold">●</span> Ara Nokta (Rover)</span>
                   <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-emerald-600" /> FIX</span>
-                  <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 border-t border-dashed border-amber-600" /> Düşük Belirsizlik / FLOAT</span>
+                  <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 border-t border-dashed border-amber-600" /> FLOAT</span>
                 </div>
               </div>
 
@@ -872,7 +872,7 @@ export const ReportExportTab: React.FC<Props> = ({
                     const p1 = posMap.get(b.fromId);
                     const p2 = posMap.get(b.toId);
                     if (!p1 || !p2) return null;
-                    const isWeak = b.solutionType !== 'FIX' || b.lowAmbiguityDownweighted;
+                    const isWeak = b.solutionType !== 'FIX';
                     const mx = (p1.x + p2.x) / 2;
                     const my = (p1.y + p2.y) / 2;
                     return (
@@ -1061,8 +1061,8 @@ export const ReportExportTab: React.FC<Props> = ({
                   <th className="p-2">Baz ID</th>
                   <th className="p-2">Güzergah</th>
                   <th className="p-2 text-right">Uzunluk (m)</th>
-                  <th className="p-2 text-right">% Fixed</th>
-                  <th className="p-2 text-left">Atmosfer / Gelgit</th>
+                  <th className="p-2 text-center">Çözüm</th>
+                  <th className="p-2 text-left">Gelgit</th>
                   <th className="p-2 text-right">&Delta;X (m)</th>
                   <th className="p-2 text-right">&Delta;Y (m)</th>
                   <th className="p-2 text-right">&Delta;Z (m)</th>
@@ -1084,19 +1084,9 @@ export const ReportExportTab: React.FC<Props> = ({
                       <td className="p-2 font-sans font-bold text-slate-900">{b.id}</td>
                       <td className="p-2 font-sans text-slate-700 whitespace-nowrap">{b.fromId} &rarr; {b.toId}</td>
                       <td className="p-2 text-right">{b.length.toFixed(3)}</td>
-                      <td className="p-2 text-right font-bold">
-                        {b.fixedAmbiguityPct !== undefined ? (
-                          <span className={b.lowAmbiguityDownweighted ? 'text-amber-800' : 'text-emerald-800'}>
-                            %{b.fixedAmbiguityPct.toFixed(0)}
-                            {b.lowAmbiguityDownweighted ? ' ▲' : ''}
-                          </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
+                      <td className="p-2 text-center font-bold">{b.solutionType}</td>
                       <td className="p-2 text-left font-sans text-[10px] whitespace-nowrap">
-                        {b.zwdEstimatedMm !== undefined ? `ΔZWD ${b.zwdEstimatedMm.toFixed(1)}mm` : 'Saastamoinen'}
-                        {b.tideCorrectionApplied ? ' · Gelgit' : ''}
+                        {b.tideCorrectionApplied ? 'Aktif' : '—'}
                       </td>
                       <td className="p-2 text-right">{b.dX.toFixed(4)}</td>
                       <td className="p-2 text-right">{b.dY.toFixed(4)}</td>

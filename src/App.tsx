@@ -14,14 +14,18 @@ import {
   LoopClosure,
   AdjustmentResult,
   IgsSp3File,
+  WorkerProgressMessage,
 } from './types/gnss';
 import {
   DEFAULT_CONFIG,
   calculateLoopClosures,
   perform3DNetworkAdjustment,
 } from './utils/geodesy';
-import { batchProcessNetworkBaselinesAsync } from './utils/rtklibEngine';
-import { WorkerProgressMessage } from './workers/gnssBaselineWorker';
+import {
+  batchProcessNetworkBaselinesRtklib,
+  RtklibNetworkFailure,
+} from './rtklib';
+import rtklibLicenseText from './rtklib/LICENSE-RTKLIB.txt?raw';
 import {
   BroadcastEphemeris,
   IonoParameters,
@@ -40,7 +44,6 @@ import {
   listAtxFilesInOpfs,
 } from './utils/opfsStorage';
 import {
-  getUncalibratedStations,
   getUnconfirmedHeightTypeStations,
   importAtxFilesToCatalogAndStations,
   parseAntexContent,
@@ -83,6 +86,8 @@ import {
   ChevronLeft,
   ChevronRight,
   AlertTriangle,
+  Info,
+  X,
 } from 'lucide-react';
 
 type TabKey =
@@ -146,6 +151,8 @@ export default function App() {
   const [ionoParams, setIonoParams] = useState<IonoParameters | undefined>(undefined);
   const [isWorkerProcessing, setIsWorkerProcessing] = useState<boolean>(false);
   const [workerProgress, setWorkerProgress] = useState<WorkerProgressMessage | null>(null);
+  const [baselineFailures, setBaselineFailures] = useState<RtklibNetworkFailure[]>([]);
+  const [isAboutModalOpen, setIsAboutModalOpen] = useState<boolean>(false);
 
   const [isLoading, setIsLoading] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -296,11 +303,6 @@ export default function App() {
       showToast('Baz çözümü için ağda en az 2 istasyon bulunmalıdır.');
       return;
     }
-    const uncalibrated = getUncalibratedStations(stations);
-    if (uncalibrated.length > 0) {
-      showToast(`Baz çözümü engellendi: ${uncalibrated.map((s) => s.name).join(', ')} anten kalibrasyonu eksik.`);
-      return;
-    }
     const unconfirmedHeights = getUnconfirmedHeightTypeStations(stations);
     if (unconfirmedHeights.length > 0) {
       showToast(
@@ -316,29 +318,51 @@ export default function App() {
       );
       return;
     }
-    if (!sp3Orbit) {
-      showToast('Gerçek çift fark baz çözümü için yalnızca IGS Hassas Yörünge (.SP3) dosyası kabul edilmektedir. Lütfen .SP3 yükleyiniz.');
+    if (loadedNavFiles.length === 0) {
+      showToast('Baz çözümü için en az bir RINEX navigasyon (.nav/.n/.g) dosyası yükleyiniz.');
+      return;
+    }
+    if (uploadedAtxFiles.length === 0) {
+      showToast('Baz çözümü için IGS ANTEX (igs20.atx) dosyası yükleyin.');
       return;
     }
 
     setIsWorkerProcessing(true);
     setWorkerProgress(null);
+    setBaselineFailures([]);
     try {
-      const solved = await batchProcessNetworkBaselinesAsync(
+      const { baselines: solved, failures } = await batchProcessNetworkBaselinesRtklib(
         stations,
         {
-          ephemerisMap,
-          sp3Orbit,
-          iono: ionoParams,
+          navFileNames: loadedNavFiles,
+          sp3FileNames: loadedSp3File ? [loadedSp3File.fileName] : [],
+          atxFileName: uploadedAtxFiles[0],
           elevationMaskDeg: config.elevationMask,
-          frequencies: config.satelliteSystems === 'GPS Only' ? 'L1' : 'L1+L2',
-          zwdThresholdKm: config.zwdThresholdKm ?? 15,
-          enableSolidEarthTide: config.enableSolidEarthTide ?? true,
+          systems:
+            config.satelliteSystems === 'GPS Only'
+              ? { gps: true }
+              : { gps: true, galileo: true },
+          frequency: config.satelliteSystems === 'GPS Only' ? 'l1' : 'l1+l2',
           minSessionMinutes: minMin,
+          longBaselineKm: config.zwdThresholdKm ?? 15,
+          solidEarthTide: config.enableSolidEarthTide ?? true,
+          intervalSec: 30,
         },
-        (prog) => setWorkerProgress(prog)
+        (p) =>
+          setWorkerProgress({
+            type: 'PROGRESS',
+            currentIdx: p.index + (p.result ? 1 : 0),
+            totalJobs: p.total,
+            percent: Math.round(((p.index + (p.result ? 1 : 0)) / p.total) * 100),
+            currentBaselineId: p.id,
+            fromName: p.fromName,
+            toName: p.toName,
+            status: p.result?.ok ? p.result.status : 'FLOAT',
+            ratio: p.result?.ok ? p.result.ratio : 0,
+          })
       );
       setBaselines(solved);
+      setBaselineFailures(failures);
       const loops = calculateLoopClosures(
         stations,
         solved,
@@ -347,9 +371,19 @@ export default function App() {
       );
       setLoopClosures(loops);
       const fixCount = solved.filter((b) => b.solutionType === 'FIX').length;
-      showToast(
-        `${solved.length} baz vektörü gerçek RINEX gözlemlerinden hesaplandı (${fixCount} FIX, ${solved.length - fixCount} FLOAT).`
-      );
+      if (failures.length > 0) {
+        const failSummary = failures
+          .slice(0, 2)
+          .map((f) => `${f.id} (${f.fromName}→${f.toName}: ${f.error})`)
+          .join(' | ');
+        showToast(
+          `${solved.length} baz çözüldü (${fixCount} FIX), ${failures.length} baz çözülemedi: ${failSummary}`
+        );
+      } else {
+        showToast(
+          `${solved.length} baz vektörü RTKLIB-EX 2.5.1 (WASM) ile hesaplandı (${fixCount} FIX, ${solved.length - fixCount} FLOAT).`
+        );
+      }
     } catch (err: any) {
       console.error('Baseline solver error:', err);
       showToast(`Baz çözümü hatası: ${err?.message || err}`);
@@ -958,6 +992,14 @@ export default function App() {
             {/* Header Right Actions */}
             <div className="flex items-center gap-2">
               <button
+                onClick={() => setIsAboutModalOpen(true)}
+                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold flex items-center gap-1.5 border border-slate-700 transition cursor-pointer"
+                title="Hakkında ve Lisanslar"
+              >
+                <Info className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Hakkında &amp; Lisanslar</span>
+              </button>
+              <button
                 onClick={handleSaveCurrentProject}
                 className="px-3 py-1.5 bg-sky-700/80 hover:bg-sky-600 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 border border-sky-500/30 transition cursor-pointer shadow-xs active:scale-95"
                 title="Mevcut Projeyi Kaydet"
@@ -1141,6 +1183,10 @@ export default function App() {
             ephemerisMap={ephemerisMap}
             sp3Orbit={sp3Orbit}
             loadedSp3File={loadedSp3File}
+            loadedNavFiles={loadedNavFiles}
+            uploadedAtxFiles={uploadedAtxFiles}
+            baselineFailures={baselineFailures}
+            onDismissBaselineFailures={() => setBaselineFailures([])}
             ionoParams={ionoParams}
             elevationMask={config.elevationMask}
             frequencies={config.satelliteSystems === 'GPS Only' ? 'L1' : 'L1+L2'}
@@ -1253,6 +1299,56 @@ export default function App() {
         </div>
       )}
 
+      {/* About / Licenses Modal */}
+      {isAboutModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4 no-print">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="p-5 bg-slate-900 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold">Hakkında &amp; Lisanslar</h3>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Baz çözüm motoru ve açık kaynak bileşen lisans bilgileri
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAboutModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
+                aria-label="Kapat"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 overflow-y-auto text-xs text-slate-700">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <div className="font-bold text-slate-900">Baz Çözüm Motoru</div>
+                <div className="font-mono text-[11px] text-slate-800">
+                  RTKLIB-EX 2.5.1 (WebAssembly · wasm32-wasip1)
+                </div>
+                <div className="text-[11px] text-slate-600">
+                  Commit: c89aadd88d17846874dc56cc76a4755e8790c127 · Çalışma zamanı: @bjorn3/browser_wasi_shim (MIT / Apache-2.0)
+                </div>
+              </div>
+              <div className="space-y-2">
+                <div className="font-bold text-slate-900">RTKLIB BSD-2 Lisans Metni</div>
+                <pre className="p-3.5 rounded-xl bg-slate-950 text-slate-200 font-mono text-[11px] whitespace-pre-wrap overflow-x-auto leading-relaxed border border-slate-800">
+                  {rtklibLicenseText}
+                </pre>
+              </div>
+            </div>
+            <div className="p-4 bg-slate-50 border-t border-slate-200 text-right">
+              <button
+                type="button"
+                onClick={() => setIsAboutModalOpen(false)}
+                className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Kapat
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Footer */}
       <footer className="bg-slate-900 border-t border-slate-800 py-5 mt-auto no-print text-xs text-slate-400">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-3">
@@ -1263,6 +1359,13 @@ export default function App() {
             </span>
             <span className="text-slate-500 text-[11px]">v1.0.0</span>
           </div>
+          <button
+            type="button"
+            onClick={() => setIsAboutModalOpen(true)}
+            className="text-xs text-slate-400 hover:text-white underline cursor-pointer"
+          >
+            Hakkında &amp; Lisanslar (RTKLIB BSD-2)
+          </button>
         </div>
       </footer>
     </div>

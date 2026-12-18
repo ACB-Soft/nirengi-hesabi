@@ -158,8 +158,7 @@ export function runSppForStation(
         const pr = getIonoFreePseudorange(m);
         if (pr === null || pr < 1e7 || pr > 4e7) continue;
 
-        const dtApprox = clkMeters[eIdx] / SPEED_OF_LIGHT;
-        const tTx = ep.absGpsSec - dtApprox - pr / SPEED_OF_LIGHT;
+        const tTx = ep.absGpsSec - pr / SPEED_OF_LIGHT;
         const orb = computeUnifiedSatelliteState(satId, tTx, sp3Orbit, ephemerisMap);
         if (!orb || orb.health !== 0) continue;
 
@@ -208,14 +207,15 @@ export function runSppForStation(
         const pr = getIonoFreePseudorange(m);
         if (pr === null || pr < 1e7 || pr > 4e7) continue;
 
-        const dtRx = clkMeters[eIdx] / SPEED_OF_LIGHT;
         let tau = pr / SPEED_OF_LIGHT;
-        let orb = computeUnifiedSatelliteState(satId, ep.absGpsSec - dtRx - tau, sp3Orbit, ephemerisMap);
+        let tTx = ep.absGpsSec - tau;
+        let orb = computeUnifiedSatelliteState(satId, tTx, sp3Orbit, ephemerisMap);
         if (!orb || orb.health !== 0) continue;
 
         // 2nd light-time refinement using satellite clock
         tau = pr / SPEED_OF_LIGHT - orb.dts;
-        orb = computeUnifiedSatelliteState(satId, ep.absGpsSec - dtRx - tau, sp3Orbit, ephemerisMap);
+        tTx = ep.absGpsSec - tau;
+        orb = computeUnifiedSatelliteState(satId, tTx, sp3Orbit, ephemerisMap);
         if (!orb || orb.health !== 0) continue;
 
         const sag = applySagnacCorrection(orb.x, orb.y, orb.z, tau);
@@ -326,11 +326,13 @@ export function runSppForStation(
         if (pr === null || pr < 1e7 || pr > 4e7) continue;
 
         let tau = pr / SPEED_OF_LIGHT;
-        let orb = computeUnifiedSatelliteState(satId, ep.absGpsSec - dtRxApprox - tau, sp3Orbit, ephemerisMap);
+        let tTx = ep.absGpsSec - tau;
+        let orb = computeUnifiedSatelliteState(satId, tTx, sp3Orbit, ephemerisMap);
         if (!orb || orb.health !== 0) continue;
 
         tau = pr / SPEED_OF_LIGHT - orb.dts;
-        orb = computeUnifiedSatelliteState(satId, ep.absGpsSec - dtRxApprox - tau, sp3Orbit, ephemerisMap);
+        tTx = ep.absGpsSec - tau;
+        orb = computeUnifiedSatelliteState(satId, tTx, sp3Orbit, ephemerisMap);
         if (!orb || orb.health !== 0) continue;
 
         const sag = applySagnacCorrection(orb.x, orb.y, orb.z, tau);

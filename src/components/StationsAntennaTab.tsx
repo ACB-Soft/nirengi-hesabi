@@ -54,7 +54,10 @@ import {
   getCachedFilesRecord,
   loadRinexFileFromOpfs,
   saveSp3FileToOpfs,
+  listAtxFilesInOpfs,
+  loadAtxFileFromOpfs,
 } from '../utils/opfsStorage';
+import { listAntexTypes, normalizeAntexType } from '../rtklib';
 import { ProjectNavFileRef } from '../utils/projectStorage';
 import {
   getAllKnownAntennas,
@@ -195,7 +198,6 @@ export const StationsAntennaTab: React.FC<Props> = ({
   const loadedSp3File = parentLoadedSp3File ?? localLoadedSp3File;
   const [isRunningSpp, setIsRunningSpp] = useState(false);
   const [isUploadingRinex, setIsUploadingRinex] = useState(false);
-  const lastAutoSppSigRef = React.useRef<string>('');
 
   // Detect earliest observation date from all loaded stations
   const earliestObsDateStr = useMemo(() => {
@@ -222,6 +224,31 @@ export const StationsAntennaTab: React.FC<Props> = ({
   }, [earliestObsDateStr, earliestEpochDecimal]);
 
   const [catalogVersion, setCatalogVersion] = useState(0);
+  const [loadedAtxTypes, setLoadedAtxTypes] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const names = await listAtxFilesInOpfs();
+        const combined = new Set<string>();
+        for (const name of names) {
+          const f = await loadAtxFileFromOpfs(name);
+          if (!f) continue;
+          const text = await f.text();
+          for (const t of listAntexTypes(text)) {
+            combined.add(t);
+          }
+        }
+        if (!cancelled) setLoadedAtxTypes(combined);
+      } catch {
+        if (!cancelled) setLoadedAtxTypes(new Set());
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [catalogVersion]);
 
   // Uncalibrated stations list (stations with isCalibrated === false or missing calibration)
   const uncalibratedStations = useMemo(() => {
@@ -575,6 +602,10 @@ export const StationsAntennaTab: React.FC<Props> = ({
       let solvedCount = 0;
 
       for (const st of Object.values(stations)) {
+        // Never overwrite CORS stations or stations that already have RINEX header approx coordinates
+        if (st.type === 'CORS') continue;
+        if (st.x !== 0 || st.y !== 0 || st.z !== 0) continue;
+
         const fileKey = st.opfsFileName || st.occupation?.fileName;
         const file = fileKey ? cachedFiles[fileKey] || (await loadRinexFileFromOpfs(fileKey)) : null;
         if (!file) continue;
@@ -625,10 +656,10 @@ export const StationsAntennaTab: React.FC<Props> = ({
       if (solvedCount > 0) {
         if (onUpdateStationsBatch) onUpdateStationsBatch(updatedMap);
         setUploadFeedback(
-          `${autoTriggered ? 'Tüm veriler hazır olduğu için otomatik SPP tamamlandı' : 'WLS SPP başlangıç konumu hesaplandı'}: ${solvedCount} istasyonun gerçek elipsoidal kotu (Z) ve koordinatları güncellendi.`
+          `WLS SPP başlangıç konumu hesaplandı: ${solvedCount} istasyonun (yaklaşık koordinatsız Rover) koordinatları güncellendi.`
         );
       } else if (!autoTriggered) {
-        setUploadFeedback('Yüklü RINEX dosyaları veya ortak uydu efemerisleri SPP çözümü için yetersiz kaldı.');
+        setUploadFeedback('SPP uygulanacak (CORS olmayan ve başlıkta yaklaşık koordinatı bulunmayan) istasyon bulunamadı veya veri yetersiz kaldı.');
       }
     } catch (err: any) {
       setUploadFeedback(`SPP hesabı sırasında hata: ${err?.message || err}`);
@@ -637,34 +668,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
     }
   };
 
-  // Automatically trigger SPP once observation (.o), broadcast nav (.n/.g), and .SP3 data are all ready
-  const obsStationKeys = useMemo(
-    () =>
-      Object.values(stations)
-        .filter((s) => s.hasRealObsData || !!(s.opfsFileName || s.occupation?.fileName))
-        .map((s) => `${s.id}:${s.opfsFileName || s.occupation?.fileName || ''}`)
-        .sort(),
-    [stations]
-  );
   const navSatCount = Object.keys(ephemerisMap).length;
-  const sp3SigKey = sp3Orbit
-    ? `${loadedSp3File?.fileName || 'sp3'}:${loadedSp3File?.epochCount || 0}`
-    : '';
-
-  useEffect(() => {
-    if (obsStationKeys.length === 0) {
-      lastAutoSppSigRef.current = '';
-      return;
-    }
-    if (isUploadingRinex || isRunningSpp) return;
-    if (navSatCount === 0 || !sp3Orbit) return;
-
-    const sig = `${obsStationKeys.join('|')}__NAV:${navSatCount}:${loadedNavFiles.length}__SP3:${sp3SigKey}`;
-    if (sig === lastAutoSppSigRef.current) return;
-
-    lastAutoSppSigRef.current = sig;
-    void handleRunBatchSpp(true);
-  }, [isUploadingRinex, isRunningSpp, obsStationKeys, navSatCount, loadedNavFiles.length, sp3Orbit, sp3SigKey]);
 
 
 
@@ -1063,10 +1067,10 @@ export const StationsAntennaTab: React.FC<Props> = ({
               </div>
               <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
                 {loadedSp3File
-                  ? `${loadedSp3File.fileName} aktif. ${navSatCount > 0 && obsStationKeys.length > 0 ? 'Tüm veriler hazır, SPP otomatik uygulanır.' : 'Otomatik SPP için .o ve .g/.n verilerini yükleyiniz.'}`
+                  ? `${loadedSp3File.fileName} aktif. RTKLIB baz çözümünde hassas yörünge olarak kullanılır.`
                   : igsOrbitInfo
-                  ? `Hafta: ${igsOrbitInfo.gpsWeek}-${igsOrbitInfo.dayOfWeek} (DOY ${igsOrbitInfo.doy}). .o, .g, .n ve .SP3 yüklendiğinde SPP otomatik başlar.`
-                  : 'Otomatik SPP ve baz çözümü için IGS hassas yörünge (.SP3 / .sp3.gz) dosyasını yükleyiniz.'}
+                  ? `Hafta: ${igsOrbitInfo.gpsWeek}-${igsOrbitInfo.dayOfWeek} (DOY ${igsOrbitInfo.doy}). SP3 isteğe bağlıdır; yoksa yayın efemerisi (NAV) kullanılır.`
+                  : 'İsteğe bağlı hassas yörünge (.SP3 / .sp3.gz) dosyasını yükleyebilirsiniz.'}
               </p>
             </div>
           </div>
@@ -1177,6 +1181,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
                   <th className="py-2 px-1.5 text-center border border-slate-300">X (Yukarı - m)</th>
                   <th className="py-2 px-1.5 text-center border border-slate-300">Z (Elipsoid - m)</th>
                   <th className="py-2 px-1.5 text-center border border-slate-300">GNSS Anteni</th>
+                  <th className="py-2 px-1.5 text-center border border-slate-300">ATX Durumu</th>
                   <th className="py-2 px-1.5 text-center border border-slate-300">Alet Yük. / Tipi</th>
                   <th className="py-2 px-1.5 text-center border border-slate-300">Süre &amp; Veri %</th>
                   <th className="py-2 px-1.5 text-center border border-slate-300">GPS Week Day</th>
@@ -1306,6 +1311,29 @@ export const StationsAntennaTab: React.FC<Props> = ({
                             </label>
                           </div>
                         )}
+                      </td>
+
+                      {/* 6b. ATX Durumu */}
+                      <td className="py-2 px-1.5 text-center border border-slate-200 whitespace-nowrap">
+                        {(() => {
+                          const normType = normalizeAntexType(st.antenna?.rawRinexModel || st.antenna?.model || '');
+                          const inAtx = !!normType && loadedAtxTypes.has(normType);
+                          return inAtx ? (
+                            <span
+                              className="text-[11px] font-semibold text-emerald-700"
+                              title={`ANTEX eşleşti: "${normType}"`}
+                            >
+                              ● ATX&apos;te var
+                            </span>
+                          ) : (
+                            <span
+                              className="text-[11px] font-semibold text-rose-700"
+                              title={normType ? `ANTEX içinde bulunamadı: "${normType}"` : 'Anten tipi boş'}
+                            >
+                              ✖ ATX&apos;te yok
+                            </span>
+                          );
+                        })()}
                       </td>
 
                       {/* 7. Alet Yüksekliği & Ölçü Tipi (Alt alta) */}

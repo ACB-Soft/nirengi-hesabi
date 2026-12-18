@@ -14,6 +14,18 @@ export type StationType = 'CORS' | 'GROUND';
 export type SolutionStatus = 'FIX' | 'FLOAT';
 export type AdjustmentMode = 'unconstrained';
 
+export interface WorkerProgressMessage {
+  type: 'PROGRESS';
+  currentIdx: number;
+  totalJobs: number;
+  percent: number;
+  currentBaselineId: string;
+  fromName: string;
+  toName: string;
+  status: SolutionStatus;
+  ratio: number;
+}
+
 export interface JobConfig {
   projectName: string;
   surveyor: string; // Hesaplayan
@@ -230,16 +242,17 @@ export interface ExcludedBaselineRecord {
 }
 
 export interface ProcessingStandardsSummary {
-  orbitSource: 'SP3';
+  orbitSource: 'SP3' | 'NAV' | '—';
   orbitProductName?: string;
   tropoModel: string;
-  zwdThresholdKm: number;
+  zwdThresholdKm?: number;
   solidEarthTide: boolean;
   antexSource: string;
   elevationMaskDeg: number;
   minSessionMin: number;
   freqStrategy: string;
-  downweightedBaselineCount: number;
+  software?: string;
+  downweightedBaselineCount?: number;
 }
 
 export interface PlaneHeightComponentStats {
