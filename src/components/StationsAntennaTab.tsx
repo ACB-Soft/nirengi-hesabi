@@ -57,7 +57,14 @@ import {
   parseFullRinexObservations,
   createStationFromSummary,
 } from '../utils/rinexStreamParser';
-import { saveRinexFileToOpfs, getCachedFilesRecord, loadRinexFileFromOpfs } from '../utils/opfsStorage';
+import {
+  saveRinexFileToOpfs,
+  getCachedFilesRecord,
+  loadRinexFileFromOpfs,
+  saveSp3FileToOpfs,
+  saveAtxFileToOpfs,
+} from '../utils/opfsStorage';
+import { ProjectNavFileRef } from '../utils/projectStorage';
 import {
   parseAntexContent,
   saveMultipleCustomAntennas,
@@ -130,8 +137,10 @@ interface Props {
   onNavFilesParsed?: (
     satellites: Record<string, BroadcastEphemeris[]>,
     iono?: IonoParameters,
-    fileNames?: string[]
+    fileNames?: string[],
+    navFileRefs?: ProjectNavFileRef[]
   ) => void;
+  onAtxFilesSaved?: (fileNames: string[]) => void;
 }
 
 export const StationsAntennaTab: React.FC<Props> = ({
@@ -157,6 +166,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
   onSp3Loaded,
   onUploadNavFile: _onUploadNavFile,
   onNavFilesParsed,
+  onAtxFilesSaved,
 }) => {
   const [isConfigOpen, setIsConfigOpen] = useState(false);
   const [isQcModalOpen, setIsQcModalOpen] = useState(false);
@@ -376,6 +386,9 @@ export const StationsAntennaTab: React.FC<Props> = ({
     let navImportedCount = 0;
     const importedNames: string[] = [];
     const navFileNames: string[] = [];
+    const navFileRefs: ProjectNavFileRef[] = [];
+    const navRole: 'rover' | 'base' | 'shared' =
+      forcedType === 'GROUND' ? 'rover' : forcedType === 'CORS' ? 'base' : 'shared';
     let batchNavMap: Record<string, BroadcastEphemeris[]> = {};
     let batchIono: IonoParameters | undefined;
     const workingStations: Record<string, Station> = { ...stations };
@@ -398,12 +411,14 @@ export const StationsAntennaTab: React.FC<Props> = ({
             const navText = await file.text();
             const detailed = parseRinexNavDetailed(navText);
             if (Object.keys(detailed.satellites).length > 0) {
+              await saveRinexFileToOpfs(file).catch(() => {});
               batchNavMap = mergeEphemerisMaps(batchNavMap, detailed.satellites);
               if (detailed.iono?.alpha && detailed.iono?.beta) {
                 batchIono = detailed.iono;
               }
               navImportedCount++;
               navFileNames.push(file.name);
+              navFileRefs.push({ fileName: file.name, role: navRole });
               continue;
             }
           }
@@ -411,6 +426,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
           const summary = await parseRinexFile(file, dom);
           if (summary) {
             if (summary.metadata.fileType === 'NAVIGATION') {
+              await saveRinexFileToOpfs(file).catch(() => {});
               const navText = await file.text();
               const detailed = parseRinexNavDetailed(navText);
               if (Object.keys(detailed.satellites).length > 0) {
@@ -421,6 +437,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
               }
               navImportedCount++;
               navFileNames.push(file.name);
+              navFileRefs.push({ fileName: file.name, role: navRole });
               continue;
             }
 
@@ -447,7 +464,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
       }
 
       if (navImportedCount > 0 && onNavFilesParsed) {
-        onNavFilesParsed(batchNavMap, batchIono, navFileNames);
+        onNavFilesParsed(batchNavMap, batchIono, navFileNames, navFileRefs);
       }
 
       const navSatTotal = Object.keys(batchNavMap).length;
@@ -502,12 +519,14 @@ export const StationsAntennaTab: React.FC<Props> = ({
     if (selectedFiles.length === 0) return;
 
     const allParsed: NoaaAntennaCalibration[] = [];
+    const savedAtxNames: string[] = [];
 
     for (let i = 0; i < selectedFiles.length; i++) {
       const file = selectedFiles[i];
       try {
         let text = '';
-        if (file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip')) {
+        const isGz = file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip');
+        if (isGz) {
           const ds = new DecompressionStream('gzip');
           const stream = file.stream().pipeThrough(ds);
           text = await new Response(stream).text();
@@ -517,6 +536,14 @@ export const StationsAntennaTab: React.FC<Props> = ({
 
         if (text) {
           const parsed = parseAntexContent(text);
+          if (parsed.length > 0) {
+            const atxName = isGz ? file.name.replace(/\.gz$/i, '') : file.name;
+            const atxFile = isGz
+              ? new File([text], atxName, { type: 'text/plain', lastModified: file.lastModified })
+              : file;
+            await saveAtxFileToOpfs(atxFile).catch(() => {});
+            savedAtxNames.push(atxName);
+          }
           allParsed.push(...parsed);
         }
       } catch (err: any) {
@@ -527,6 +554,10 @@ export const StationsAntennaTab: React.FC<Props> = ({
     if (allParsed.length === 0) {
       setUploadFeedback('Geçerli bir ANTEX (.atx) anten kalibrasyon parametresi tespit edilemedi.');
       return;
+    }
+
+    if (savedAtxNames.length > 0 && onAtxFilesSaved) {
+      onAtxFilesSaved(savedAtxNames);
     }
 
     // CRITICAL: Save all newly uploaded antennas to persistent catalog (localStorage)
@@ -680,7 +711,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
 
     try {
       let text = '';
-      if (file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip')) {
+      const isGz = file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip');
+      if (isGz) {
         const ds = new DecompressionStream('gzip');
         const stream = file.stream().pipeThrough(ds);
         text = await new Response(stream).text();
@@ -693,12 +725,17 @@ export const StationsAntennaTab: React.FC<Props> = ({
         return;
       }
 
-      const sp3Data = parseFullSp3File(text, file.name);
+      const sp3StorageName = isGz ? file.name.replace(/\.gz$/i, '') : file.name;
+      const sp3Data = parseFullSp3File(text, sp3StorageName);
       if (sp3Data) {
+        const sp3FileToSave = isGz
+          ? new File([text], sp3StorageName, { type: 'text/plain', lastModified: file.lastModified })
+          : file;
+        await saveSp3FileToOpfs(sp3FileToSave).catch(() => {});
         setLocalLoadedSp3File(sp3Data.summary);
         if (onSp3Loaded) onSp3Loaded(sp3Data);
         setUploadFeedback(
-          `IGS Hassas Yörünge Dosyası (.SP3) yüklendi: ${file.name} (Hafta: ${sp3Data.summary.gpsWeek}-${sp3Data.summary.dayOfWeek}, ${sp3Data.summary.satelliteCount} Uydu, ${sp3Data.summary.epochCount} Epok). 10-Noktalı Lagrange enterpolasyonu aktif.`
+          `IGS Hassas Yörünge Dosyası (.SP3) yüklendi: ${sp3StorageName} (Hafta: ${sp3Data.summary.gpsWeek}-${sp3Data.summary.dayOfWeek}, ${sp3Data.summary.satelliteCount} Uydu, ${sp3Data.summary.epochCount} Epok). 10-Noktalı Lagrange enterpolasyonu aktif.`
         );
       } else {
         setUploadFeedback('Geçerli bir IGS .SP3 hassas yörünge dosyası formatı tespit edilemedi.');

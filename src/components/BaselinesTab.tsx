@@ -45,6 +45,7 @@ import {
   computeCommonOverlapMinutes,
   formatDurationHoursMinutes,
 } from '../utils/gnssQcGates';
+import { saveSp3FileToOpfs } from '../utils/opfsStorage';
 
 interface Props {
   baselines: BaselineVector[];
@@ -187,15 +188,21 @@ export const BaselinesTab: React.FC<Props> = ({
     if (!file) return;
     try {
       let text = '';
-      if (file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip')) {
+      const isGz = file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip');
+      if (isGz) {
         const ds = new DecompressionStream('gzip');
         const stream = file.stream().pipeThrough(ds);
         text = await new Response(stream).text();
       } else {
         text = await file.text();
       }
-      const parsed = text ? parseFullSp3File(text, file.name) : null;
+      const sp3StorageName = isGz ? file.name.replace(/\.gz$/i, '') : file.name;
+      const parsed = text ? parseFullSp3File(text, sp3StorageName) : null;
       if (parsed && onSp3Loaded) {
+        const sp3FileToSave = isGz
+          ? new File([text], sp3StorageName, { type: 'text/plain', lastModified: file.lastModified })
+          : file;
+        await saveSp3FileToOpfs(sp3FileToSave).catch(() => {});
         onSp3Loaded(parsed);
         setSolverNotice(null);
       } else {

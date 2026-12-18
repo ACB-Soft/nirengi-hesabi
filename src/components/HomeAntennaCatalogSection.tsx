@@ -11,6 +11,7 @@ import {
   restoreHiddenBuiltinAntennas,
   formatAntexModel20,
 } from '../utils/antennaCatalogManager';
+import { saveAtxFileToOpfs } from '../utils/opfsStorage';
 import {
   Sliders,
   Plus,
@@ -257,6 +258,9 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
     for (let i = 0; i < selectedFiles.length; i++) {
       const text = await selectedFiles[i].text();
       const parsed = parseAntexContent(text);
+      if (parsed.length > 0) {
+        await saveAtxFileToOpfs(selectedFiles[i]).catch(() => {});
+      }
       totalParsed = totalParsed.concat(parsed);
     }
 

@@ -30,7 +30,14 @@ import {
   Sp3OrbitData,
   parseRinexNavDetailed,
   mergeEphemerisMaps,
+  parseFullSp3File,
 } from './utils/rinexNavParser';
+import {
+  saveRinexFileToOpfs,
+  loadRinexFileFromOpfs,
+  saveAtxFileToOpfs,
+  loadSp3FileFromOpfs,
+} from './utils/opfsStorage';
 import {
   getUncalibratedStations,
   getUnconfirmedHeightTypeStations,
@@ -41,6 +48,7 @@ import {
 import {
   getBlockedDurationStations,
 } from './utils/gnssQcGates';
+import { ImportArchiveResult } from './utils/projectArchiveManager';
 
 import { JobConfigTab } from './components/JobConfigTab';
 import { StationsAntennaTab } from './components/StationsAntennaTab';
@@ -53,6 +61,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   SavedProject,
+  ProjectNavFileRef,
   getSavedProjects,
   saveProjectToStorage,
   updateProjectNameInStorage,
@@ -112,11 +121,13 @@ export default function App() {
   const [loopClosures, setLoopClosures] = useState<LoopClosure[]>([]);
   const [adjustmentResult, setAdjustmentResult] = useState<AdjustmentResult | null>(null);
 
-  // Native GNSS Worker Engine, SP3 & Broadcast Ephemeris
+  // Native GNSS Worker Engine, SP3, Broadcast Ephemeris & Archive Assets
   const [ephemerisMap, setEphemerisMap] = useState<Record<string, BroadcastEphemeris[]>>({});
   const [loadedNavFiles, setLoadedNavFiles] = useState<string[]>([]);
+  const [navFileRefs, setNavFileRefs] = useState<ProjectNavFileRef[]>([]);
   const [sp3Orbit, setSp3Orbit] = useState<Sp3OrbitData | null>(null);
   const [loadedSp3File, setLoadedSp3File] = useState<IgsSp3File | null>(null);
+  const [uploadedAtxFiles, setUploadedAtxFiles] = useState<string[]>([]);
   const [ionoParams, setIonoParams] = useState<IonoParameters | undefined>(undefined);
   const [isWorkerProcessing, setIsWorkerProcessing] = useState<boolean>(false);
   const [workerProgress, setWorkerProgress] = useState<WorkerProgressMessage | null>(null);
@@ -351,6 +362,47 @@ export default function App() {
     void executeRealNetworkBaselines();
   };
 
+  const mergeNavRefs = useCallback(
+    (prev: ProjectNavFileRef[], incoming: ProjectNavFileRef[]): ProjectNavFileRef[] => {
+      const map = new Map<string, ProjectNavFileRef>();
+      for (const item of prev) map.set(item.fileName, item);
+      for (const item of incoming) {
+        const existing = map.get(item.fileName);
+        if (!existing || (existing.role === 'shared' && item.role !== 'shared')) {
+          map.set(item.fileName, item);
+        }
+      }
+      return Array.from(map.values());
+    },
+    []
+  );
+
+  const inferNavRoleFromStations = useCallback(
+    (fileName: string): 'rover' | 'base' | 'shared' => {
+      const stem = fileName.replace(/\.[^.]+$/, '').toUpperCase();
+      const prefix = fileName.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 4);
+      let matchesBase = false;
+      let matchesRover = false;
+      for (const st of Object.values(stations)) {
+        const obsName = st.opfsFileName || st.occupation?.fileName || '';
+        const obsStem = obsName.replace(/\.[^.]+$/, '').toUpperCase();
+        const obsPrefix = (obsName || st.name).replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 4);
+        const hit = (stem && obsStem && stem === obsStem) || (prefix && obsPrefix && prefix === obsPrefix);
+        if (hit) {
+          if (st.type === 'CORS' || (st.isFixed?.x && st.isFixed?.y && st.isFixed?.z)) {
+            matchesBase = true;
+          } else {
+            matchesRover = true;
+          }
+        }
+      }
+      if (matchesBase && !matchesRover) return 'base';
+      if (matchesRover && !matchesBase) return 'rover';
+      return 'shared';
+    },
+    [stations]
+  );
+
   const handleUploadNavFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -359,14 +411,22 @@ export default function App() {
       let merged = ephemerisMap;
       let latestIono = ionoParams;
       let totalLoadedFiles = 0;
+      const uploadedNames: string[] = [];
+      const uploadedRefs: ProjectNavFileRef[] = [];
 
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         const text = await file.text();
         const detailed = parseRinexNavDetailed(text);
         if (Object.keys(detailed.satellites).length > 0) {
+          await saveRinexFileToOpfs(file).catch(() => {});
           merged = mergeEphemerisMaps(merged, detailed.satellites);
           totalLoadedFiles++;
+          uploadedNames.push(file.name);
+          uploadedRefs.push({
+            fileName: file.name,
+            role: inferNavRoleFromStations(file.name),
+          });
         }
         if (detailed.iono?.alpha && detailed.iono?.beta) {
           latestIono = detailed.iono;
@@ -377,8 +437,8 @@ export default function App() {
       if (totalLoadedFiles > 0 && satCount > 0) {
         setEphemerisMap(merged);
         if (latestIono) setIonoParams(latestIono);
-        const uploadedNames = Array.from(files).map((f) => f.name);
         setLoadedNavFiles((prev) => Array.from(new Set([...prev, ...uploadedNames])));
+        setNavFileRefs((prev) => mergeNavRefs(prev, uploadedRefs));
         showToast(
           `${totalLoadedFiles} RINEX Navigasyon dosyası birleştirildi: Toplam ${satCount} GNSS uydusu aktif (GPS/GLONASS/Galileo).`
         );
@@ -395,7 +455,8 @@ export default function App() {
     (
       newSats: Record<string, BroadcastEphemeris[]>,
       newIono?: IonoParameters,
-      fileNames: string[] = []
+      fileNames: string[] = [],
+      refs: ProjectNavFileRef[] = []
     ) => {
       if (Object.keys(newSats).length > 0) {
         setEphemerisMap((prev) => mergeEphemerisMaps(prev, newSats));
@@ -406,9 +467,25 @@ export default function App() {
       if (fileNames.length > 0) {
         setLoadedNavFiles((prev) => Array.from(new Set([...prev, ...fileNames])));
       }
+      if (refs.length > 0) {
+        setNavFileRefs((prev) => mergeNavRefs(prev, refs));
+      } else if (fileNames.length > 0) {
+        setNavFileRefs((prev) =>
+          mergeNavRefs(
+            prev,
+            fileNames.map((fn) => ({ fileName: fn, role: 'shared' }))
+          )
+        );
+      }
     },
-    []
+    [mergeNavRefs]
   );
+
+  const handleAtxFilesSaved = useCallback((fileNames: string[]) => {
+    if (fileNames.length > 0) {
+      setUploadedAtxFiles((prev) => Array.from(new Set([...prev, ...fileNames])));
+    }
+  }, []);
 
   const handleSp3Loaded = (sp3Data: Sp3OrbitData) => {
     setSp3Orbit(sp3Data);
@@ -428,7 +505,8 @@ export default function App() {
 
     try {
       let text = '';
-      if (file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip')) {
+      const isGz = file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip');
+      if (isGz) {
         const ds = new DecompressionStream('gzip');
         const stream = file.stream().pipeThrough(ds);
         text = await new Response(stream).text();
@@ -442,6 +520,13 @@ export default function App() {
           showToast('Geçerli bir ANTEX anten kalibrasyonu bulunamadı.');
           return;
         }
+
+        const atxName = isGz ? file.name.replace(/\.gz$/i, '') : file.name;
+        const atxFile = isGz
+          ? new File([text], atxName, { type: 'text/plain', lastModified: file.lastModified })
+          : file;
+        await saveAtxFileToOpfs(atxFile).catch(() => {});
+        setUploadedAtxFiles((prev) => Array.from(new Set([...prev, atxName])));
 
         saveMultipleCustomAntennas(parsed);
 
@@ -521,14 +606,62 @@ export default function App() {
     setAdjustmentResult(null);
     setEphemerisMap({});
     setLoadedNavFiles([]);
+    setNavFileRefs([]);
     setSp3Orbit(null);
     setLoadedSp3File(null);
+    setUploadedAtxFiles([]);
     setIonoParams(undefined);
     setActiveTab('stations');
     showToast('Yeni proje başlatıldı. Lütfen nokta ve baz verilerini giriniz.');
   };
 
-  const handleOpenProject = (project: SavedProject) => {
+  const rehydrateAssetsFromOpfs = useCallback(async (project: SavedProject) => {
+    const refs = project.data?.navFiles || [];
+    if (refs.length > 0) {
+      let mergedNav: Record<string, BroadcastEphemeris[]> = {};
+      let restoredIono: IonoParameters | undefined;
+      for (const ref of refs) {
+        const f = await loadRinexFileFromOpfs(ref.fileName);
+        if (f) {
+          try {
+            const detailed = parseRinexNavDetailed(await f.text());
+            if (Object.keys(detailed.satellites).length > 0) {
+              mergedNav = mergeEphemerisMaps(mergedNav, detailed.satellites);
+            }
+            if (detailed.iono?.alpha && detailed.iono?.beta) {
+              restoredIono = detailed.iono;
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+      if (Object.keys(mergedNav).length > 0) {
+        setEphemerisMap(mergedNav);
+        if (restoredIono) setIonoParams(restoredIono);
+      }
+    }
+
+    const sp3Meta = project.data?.loadedSp3File;
+    if (sp3Meta?.fileName) {
+      const sp3File =
+        (await loadSp3FileFromOpfs(sp3Meta.fileName)) ||
+        (await loadSp3FileFromOpfs(sp3Meta.fileName.replace(/\.gz$/i, '')));
+      if (sp3File) {
+        try {
+          const parsedSp3 = parseFullSp3File(await sp3File.text(), sp3File.name);
+          if (parsedSp3) {
+            setSp3Orbit(parsedSp3);
+            setLoadedSp3File(parsedSp3.summary);
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+  }, []);
+
+  const handleOpenProject = (project: SavedProject, skipOpfsAssetHydration = false) => {
     setCurrentProjectId(project.id);
     if (project.data) {
       if (project.data.config) {
@@ -545,6 +678,17 @@ export default function App() {
         setAdjustmentResult(project.data.adjustmentResult);
       } else if (project.data.unconstrainedResult) {
         setAdjustmentResult(project.data.unconstrainedResult);
+      }
+      const savedRefs = project.data.navFiles || [];
+      setNavFileRefs(savedRefs);
+      setLoadedNavFiles(savedRefs.map((r) => r.fileName));
+      setLoadedSp3File(project.data.loadedSp3File || null);
+      setUploadedAtxFiles(project.data.uploadedAtxFiles || []);
+      if (!skipOpfsAssetHydration) {
+        setEphemerisMap({});
+        setSp3Orbit(null);
+        setIonoParams(undefined);
+        void rehydrateAssetsFromOpfs(project);
       }
     }
     if (project.data?.adjustmentResult || project.data?.unconstrainedResult) {
@@ -576,6 +720,9 @@ export default function App() {
           baselines: backupData.baselines || [],
           loopClosures: backupData.loopClosures || [],
           adjustmentResult: restoredAdj,
+          navFiles: backupData.navFiles,
+          loadedSp3File: backupData.loadedSp3File,
+          uploadedAtxFiles: backupData.uploadedAtxFiles,
         },
       };
       saveProjectToStorage(newProj);
@@ -584,6 +731,37 @@ export default function App() {
     } catch (err) {
       console.error('Backup restore error:', err);
       showToast('Proje dosyası açılırken hata oluştu.');
+    }
+  };
+
+  const handleRestoreArchive = (result: ImportArchiveResult) => {
+    try {
+      const newProj = result.project;
+      saveProjectToStorage(newProj);
+      setSavedProjects(getSavedProjects());
+      handleOpenProject(newProj, true);
+
+      if (result.restoredEphemerisMap && Object.keys(result.restoredEphemerisMap).length > 0) {
+        setEphemerisMap(result.restoredEphemerisMap);
+      } else {
+        setEphemerisMap({});
+      }
+      setIonoParams(result.restoredIonoParams);
+
+      if (result.restoredNavFileRefs && result.restoredNavFileRefs.length > 0) {
+        setNavFileRefs(result.restoredNavFileRefs);
+        setLoadedNavFiles(result.restoredNavFileRefs.map((r) => r.fileName));
+      }
+
+      if (result.restoredSp3Data) {
+        setSp3Orbit(result.restoredSp3Data);
+        setLoadedSp3File(result.restoredSp3Data.summary);
+      } else {
+        setSp3Orbit(null);
+      }
+    } catch (err) {
+      console.error('Archive restore error:', err);
+      showToast('Proje arşivi açılırken hata oluştu.');
     }
   };
 
@@ -621,6 +799,9 @@ export default function App() {
         baselines,
         loopClosures,
         adjustmentResult,
+        navFiles: navFileRefs,
+        loadedSp3File,
+        uploadedAtxFiles,
       },
     };
     saveProjectToStorage(project);
@@ -800,8 +981,15 @@ export default function App() {
           <HomeTab
             onNewProject={handleNewProject}
             onRestoreBackup={handleRestoreBackup}
+            onRestoreArchive={handleRestoreArchive}
             onOpenProject={handleOpenProject}
             savedProjects={savedProjects}
+            currentProjectId={currentProjectId}
+            activeArchiveMeta={{
+              navFiles: navFileRefs,
+              loadedSp3File,
+              uploadedAtxFiles,
+            }}
             onDeleteProject={handleDeleteProject}
             onRenameProject={handleRenameProject}
             onNavigateTab={(tab) => setActiveTab(tab as TabKey)}
@@ -833,6 +1021,7 @@ export default function App() {
             onSp3Loaded={handleSp3Loaded}
             onUploadNavFile={handleUploadNavFile}
             onNavFilesParsed={handleNavFilesParsed}
+            onAtxFilesSaved={handleAtxFilesSaved}
           />
         )}
 
@@ -886,6 +1075,9 @@ export default function App() {
             adjustmentResult={adjustmentResult}
             loopClosures={loopClosures}
             stations={stations}
+            navFiles={navFileRefs}
+            loadedSp3File={loadedSp3File}
+            uploadedAtxFiles={uploadedAtxFiles}
           />
         )}
 

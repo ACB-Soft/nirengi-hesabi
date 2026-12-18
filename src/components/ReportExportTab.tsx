@@ -7,7 +7,8 @@
  */
 
 import React, { useState } from 'react';
-import { JobConfig, AdjustmentResult, LoopClosure, Station } from '../types/gnss';
+import { JobConfig, AdjustmentResult, LoopClosure, Station, IgsSp3File } from '../types/gnss';
+import { ProjectNavFileRef } from '../utils/projectStorage';
 import { exportAdjustmentToExcel, calculateAntennaPhaseCenterHeight } from '../utils/geodesy';
 import {
   exportNetworkToDxf,
@@ -45,6 +46,9 @@ interface Props {
   adjustmentResult: AdjustmentResult | null;
   loopClosures: LoopClosure[];
   stations: Record<string, Station>;
+  navFiles?: ProjectNavFileRef[];
+  loadedSp3File?: IgsSp3File | null;
+  uploadedAtxFiles?: string[];
 }
 
 export const ReportExportTab: React.FC<Props> = ({
@@ -52,6 +56,9 @@ export const ReportExportTab: React.FC<Props> = ({
   adjustmentResult,
   loopClosures,
   stations,
+  navFiles = [],
+  loadedSp3File = null,
+  uploadedAtxFiles = [],
 }) => {
   const [dxfScale, setDxfScale] = useState<number>(1000);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
@@ -120,6 +127,9 @@ export const ReportExportTab: React.FC<Props> = ({
           baselines: adjustmentResult?.baselines || [],
           loopClosures,
           adjustmentResult,
+          navFiles,
+          loadedSp3File,
+          uploadedAtxFiles,
         },
       };
 
@@ -129,7 +139,7 @@ export const ReportExportTab: React.FC<Props> = ({
 
       const safeName = (config.projectName || 'GNSS_Projesi').replace(/[^a-zA-Z0-9_\u00C0-\u017F-]/g, '_');
       triggerBlobDownload(blob, `${safeName}_GNSS_Arsivi.zip`);
-      showNotification('Tam Proje Arşivi (.zip: JSON + Ham RINEX + Rapor) HMAC korumalı olarak başarıyla indirildi.');
+      showNotification('Tam Proje Arşivi (.zip: Rover/Base RINEX + SP3 + ATX + Rapor) HMAC korumalı olarak indirildi.');
     } catch (err: any) {
       console.error('ZIP export error:', err);
       showNotification(`Arşiv oluşturma hatası: ${err?.message || err}`);
@@ -309,7 +319,7 @@ export const ReportExportTab: React.FC<Props> = ({
               onClick={handleExportZipArchive}
               disabled={isExportingZip}
               className="px-4 py-2.5 text-xs font-bold bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl shadow-xs transition cursor-pointer flex items-center gap-2"
-              title="Proje JSON, Ham RINEX (.obs/.nav) ve Dengeleme Raporunu tek bir HMAC-SHA256 korumalı .zip dosyasında arşivler"
+              title="Rover/Base RINEX (.o/.g/.n), IGS .SP3, .ATX Anten Kalibrasyonları ve Dengeleme Raporunu tek bir HMAC-SHA256 korumalı .zip dosyasında arşivler"
             >
               {isExportingZip ? (
                 <>

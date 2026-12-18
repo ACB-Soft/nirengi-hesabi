@@ -11,7 +11,13 @@ import {
   BaselineVector,
   LoopClosure,
   AdjustmentResult,
+  IgsSp3File,
 } from '../types/gnss';
+
+export interface ProjectNavFileRef {
+  fileName: string;
+  role: 'rover' | 'base' | 'shared';
+}
 
 export interface SavedProject {
   id: string;
@@ -30,6 +36,9 @@ export interface SavedProject {
     loopClosures?: LoopClosure[];
     unconstrainedResult?: AdjustmentResult | null;
     adjustmentResult?: AdjustmentResult | null;
+    navFiles?: ProjectNavFileRef[];
+    loadedSp3File?: IgsSp3File | null;
+    uploadedAtxFiles?: string[];
   };
 }
 

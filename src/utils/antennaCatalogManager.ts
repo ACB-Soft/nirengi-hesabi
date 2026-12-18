@@ -565,3 +565,212 @@ export function getUnconfirmedHeightTypeStations(stations: Record<string, Statio
   return list.filter((st) => !isStationHeightTypeConfirmed(st));
 }
 
+function normalizeModel20ForAntex(rawModel: string): string {
+  const trimmed = (rawModel || '').trim();
+  if (!trimmed) return '';
+  if (rawModel.length >= 20) {
+    const m = rawModel.substring(0, 16).trim().toUpperCase();
+    const r = rawModel.substring(16, 20).trim().toUpperCase() || 'NONE';
+    return formatAntexModel20(m, r);
+  }
+  const tokens = trimmed.split(/\s+/);
+  if (tokens.length >= 2) {
+    const r = tokens[tokens.length - 1];
+    const m = tokens.slice(0, tokens.length - 1).join(' ');
+    return formatAntexModel20(m, r);
+  }
+  return formatAntexModel20(trimmed, 'NONE');
+}
+
+function antexHeaderLine(data: string, label: string): string {
+  return data.slice(0, 60).padEnd(60, ' ') + label;
+}
+
+/**
+ * Extracts raw START OF ANTENNA ... END OF ANTENNA blocks matching target 20-char models from raw ANTEX text
+ */
+export function extractMatchingAntexBlocks(
+  antexText: string,
+  targetModels: Set<string>
+): Map<string, string> {
+  const found = new Map<string, string>();
+  if (!antexText || targetModels.size === 0) return found;
+
+  const targetNormMap = new Map<string, string>();
+  targetModels.forEach((m) => {
+    targetNormMap.set(m.trim().toUpperCase(), m);
+    targetNormMap.set(m.replace(/[^A-Z0-9]/gi, '').toUpperCase(), m);
+  });
+
+  const lines = antexText.split(/\r?\n/);
+  let inAntenna = false;
+  let currentBlock: string[] = [];
+  let blockModel = '';
+
+  for (const line of lines) {
+    const label = line.length >= 60 ? line.substring(60).trim() : '';
+    if (label === 'START OF ANTENNA' || line.includes('START OF ANTENNA')) {
+      inAntenna = true;
+      currentBlock = [line];
+      blockModel = '';
+      continue;
+    }
+    if (!inAntenna) continue;
+    currentBlock.push(line);
+
+    if (label === 'TYPE / SERIAL NO') {
+      blockModel = normalizeModel20ForAntex(line.substring(0, 20));
+    } else if (label === 'END OF ANTENNA') {
+      inAntenna = false;
+      if (blockModel) {
+        const matchedTarget =
+          targetNormMap.get(blockModel.trim().toUpperCase()) ||
+          targetNormMap.get(blockModel.replace(/[^A-Z0-9]/gi, '').toUpperCase());
+        if (matchedTarget && !found.has(matchedTarget)) {
+          found.set(matchedTarget, currentBlock.join('\n'));
+        }
+      }
+      currentBlock = [];
+    }
+  }
+
+  return found;
+}
+
+/**
+ * Generates a standard IGS ANTEX 1.4 (.atx) file containing calibrated antenna parameters
+ * for every RINEX station present in the project. Preserves raw uploaded ANTEX blocks when provided.
+ */
+export function buildProjectAntexContent(
+  stations: Record<string, Station> | Station[],
+  rawUploadedAntexTexts: string[] = []
+): { content: string; antennaCount: number; models: string[] } {
+  const list = Array.isArray(stations) ? stations : Object.values(stations);
+
+  interface ResolvedAntennaEntry {
+    model20: string;
+    pcoL1: { n: number; e: number; u: number };
+    pcoL2: { n: number; e: number; u: number };
+    pcvL1: number[];
+    pcvL2: number[];
+    sourceLabel: string;
+  }
+
+  const entries = new Map<string, ResolvedAntennaEntry>();
+
+  for (const st of list) {
+    const rawName = st.antenna?.model || st.antenna?.rawRinexModel || '';
+    if (!rawName.trim()) continue;
+
+    const match = findAntennaInCatalog(rawName);
+    const calibrated = isStationAntennaCalibrated(st) || !!match;
+    if (!calibrated) continue;
+
+    const cal = match?.calibration;
+    const model20 = normalizeModel20ForAntex(cal?.model || rawName);
+    if (!model20 || entries.has(model20)) continue;
+
+    const pcoL1 = st.antenna?.pcoL1 ?? cal?.pcoL1 ?? { n: 0, e: 0, u: 0 };
+    const pcoL2 = st.antenna?.pcoL2 ?? cal?.pcoL2 ?? pcoL1;
+    const pcvL1 =
+      st.antenna?.pcvZenith && st.antenna.pcvZenith.length >= 2
+        ? st.antenna.pcvZenith
+        : cal?.pcvZenith && cal.pcvZenith.length >= 2
+        ? cal.pcvZenith
+        : [0, 0, 0, 0, 0, 0, 0];
+    const pcvL2 =
+      st.antenna?.pcvL2Zenith && st.antenna.pcvL2Zenith.length >= 2
+        ? st.antenna.pcvL2Zenith
+        : cal?.pcvL2Zenith && cal.pcvL2Zenith.length >= 2
+        ? cal.pcvL2Zenith
+        : pcvL1;
+
+    entries.set(model20, {
+      model20,
+      pcoL1,
+      pcoL2,
+      pcvL1,
+      pcvL2,
+      sourceLabel: st.antenna?.calibrationSource || match?.source || 'BUILTIN',
+    });
+  }
+
+  if (entries.size === 0) {
+    return { content: '', antennaCount: 0, models: [] };
+  }
+
+  const targetModels = new Set(entries.keys());
+  const rawBlocks = new Map<string, string>();
+  for (const rawText of rawUploadedAntexTexts) {
+    const extracted = extractMatchingAntexBlocks(rawText, targetModels);
+    extracted.forEach((block, key) => {
+      if (!rawBlocks.has(key)) rawBlocks.set(key, block);
+    });
+  }
+
+  const lines: string[] = [
+    antexHeaderLine('     1.4            M', 'ANTEX VERSION / SYST'),
+    antexHeaderLine('A', 'PCV TYPE / REFANT'),
+    antexHeaderLine('BSR Maps GNSS Project Antenna Calibration Backup', 'COMMENT'),
+    antexHeaderLine('', 'END OF HEADER'),
+  ];
+
+  const today = new Date().toISOString().slice(0, 10);
+
+  entries.forEach((entry, model20) => {
+    const rawBlock = rawBlocks.get(model20);
+    if (rawBlock) {
+      lines.push(rawBlock);
+      return;
+    }
+
+    const dzenL1 = entry.pcvL1.length > 1 ? 90 / (entry.pcvL1.length - 1) : 15;
+    lines.push(antexHeaderLine('', 'START OF ANTENNA'));
+    lines.push(antexHeaderLine(model20.padEnd(20, ' '), 'TYPE / SERIAL NO'));
+    lines.push(
+      antexHeaderLine(
+        `${entry.sourceLabel.slice(0, 20).padEnd(20, ' ')}BSR MAPS GNSS       ${String(0).padStart(6, ' ')}    ${today}`,
+        'METH / BY / # / DATE'
+      )
+    );
+    lines.push(antexHeaderLine('     0.0', 'DAZI'));
+    lines.push(
+      antexHeaderLine(
+        `     0.0  90.0${dzenL1.toFixed(1).padStart(6, ' ')}`,
+        'ZEN1 / ZEN2 / DZEN'
+      )
+    );
+    lines.push(antexHeaderLine('     2', '# OF FREQUENCIES'));
+
+    // G01 (L1)
+    lines.push(antexHeaderLine('   G01', 'START OF FREQUENCY'));
+    lines.push(
+      antexHeaderLine(
+        `${entry.pcoL1.n.toFixed(2).padStart(10, ' ')}${entry.pcoL1.e.toFixed(2).padStart(10, ' ')}${entry.pcoL1.u.toFixed(2).padStart(10, ' ')}`,
+        'NORTH / EAST / UP'
+      )
+    );
+    lines.push('   NOAZI' + entry.pcvL1.map((v) => v.toFixed(2).padStart(8, ' ')).join(''));
+    lines.push(antexHeaderLine('   G01', 'END OF FREQUENCY'));
+
+    // G02 (L2)
+    lines.push(antexHeaderLine('   G02', 'START OF FREQUENCY'));
+    lines.push(
+      antexHeaderLine(
+        `${entry.pcoL2.n.toFixed(2).padStart(10, ' ')}${entry.pcoL2.e.toFixed(2).padStart(10, ' ')}${entry.pcoL2.u.toFixed(2).padStart(10, ' ')}`,
+        'NORTH / EAST / UP'
+      )
+    );
+    lines.push('   NOAZI' + entry.pcvL2.map((v) => v.toFixed(2).padStart(8, ' ')).join(''));
+    lines.push(antexHeaderLine('   G02', 'END OF FREQUENCY'));
+
+    lines.push(antexHeaderLine('', 'END OF ANTENNA'));
+  });
+
+  return {
+    content: lines.join('\n') + '\n',
+    antennaCount: entries.size,
+    models: Array.from(entries.keys()),
+  };
+}
+

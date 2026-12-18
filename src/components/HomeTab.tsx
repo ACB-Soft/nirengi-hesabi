@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
-import { SavedProject } from '../utils/projectStorage';
+import { SavedProject, ProjectNavFileRef } from '../utils/projectStorage';
+import { IgsSp3File } from '../types/gnss';
 import { signBackupData } from '../utils/backupIntegrity';
 import {
   exportSecureProjectZipArchive,
@@ -7,6 +8,7 @@ import {
   triggerBlobDownload,
   ExportArchiveProgress,
   ImportArchiveProgress,
+  ImportArchiveResult,
 } from '../utils/projectArchiveManager';
 import { HomeAntennaCatalogSection } from './HomeAntennaCatalogSection';
 import {
@@ -40,8 +42,15 @@ import {
 interface HomeTabProps {
   onNewProject: () => void;
   onRestoreBackup: (data: any) => void;
+  onRestoreArchive?: (result: ImportArchiveResult) => void;
   onOpenProject: (project: SavedProject) => void;
   savedProjects: SavedProject[];
+  currentProjectId?: string;
+  activeArchiveMeta?: {
+    navFiles?: ProjectNavFileRef[];
+    loadedSp3File?: IgsSp3File | null;
+    uploadedAtxFiles?: string[];
+  };
   onDeleteProject: (id: string) => void;
   onRenameProject: (id: string, newName: string) => void;
   onNavigateTab?: (tab: string) => void;
@@ -51,8 +60,11 @@ interface HomeTabProps {
 export const HomeTab: React.FC<HomeTabProps> = ({
   onNewProject,
   onRestoreBackup,
+  onRestoreArchive,
   onOpenProject,
   savedProjects,
+  currentProjectId,
+  activeArchiveMeta,
   onDeleteProject,
   onRenameProject,
   onNavigateTab,
@@ -176,9 +188,15 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         });
       });
 
-      onRestoreBackup(result.project);
+      if (onRestoreArchive) {
+        onRestoreArchive(result);
+      } else {
+        onRestoreBackup(result.project);
+      }
       setIsLoadModalOpen(false);
-      onShowToast?.(`"${result.project.name}" arşivi başarıyla doğrulandı ve açıldı! (${result.restoredRinexFiles.length} ham RINEX dosyası kurtarıldı)`);
+      onShowToast?.(
+        `"${result.project.name}" arşivi doğrulandı ve açıldı! (${result.restoredRinexFiles.length} RINEX${result.restoredSp3Data ? ', 1 SP3' : ''}${result.restoredAtxCount ? `, ${result.restoredAtxCount} ATX` : ''} kurtarıldı)`
+      );
     } catch (err: any) {
       console.error('ZIP Archive import error:', err);
       setTamperError({
@@ -206,7 +224,22 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         message: 'Arşiv paketleme başlatılıyor...',
       });
 
-      const blob = await exportSecureProjectZipArchive(p, (prog) => {
+      const projectToExport: SavedProject =
+        currentProjectId && p.id === currentProjectId && activeArchiveMeta
+          ? {
+              ...p,
+              data: {
+                ...p.data,
+                navFiles: p.data.navFiles?.length ? p.data.navFiles : activeArchiveMeta.navFiles,
+                loadedSp3File: p.data.loadedSp3File ?? activeArchiveMeta.loadedSp3File,
+                uploadedAtxFiles: p.data.uploadedAtxFiles?.length
+                  ? p.data.uploadedAtxFiles
+                  : activeArchiveMeta.uploadedAtxFiles,
+              },
+            }
+          : p;
+
+      const blob = await exportSecureProjectZipArchive(projectToExport, (prog) => {
         setArchiveProgress({
           type: 'export',
           percent: prog.percent,
@@ -483,7 +516,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                       <button
                         onClick={(e) => handleDownloadProjectZip(p, e)}
                         className="p-1 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded transition cursor-pointer"
-                        title="Tam Proje Arşivi İndir (.zip: JSON + Ham RINEX + Rapor - HMAC Korumalı)"
+                        title="Tam Proje Arşivi İndir (.zip: Rover/Base RINEX + SP3 + ATX + Rapor - HMAC Korumalı)"
                       >
                         <Archive className="w-3.5 h-3.5 text-emerald-600" />
                       </button>
@@ -563,7 +596,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                       </span>
                     </div>
                     <p className="text-xs text-emerald-800/80 mt-1 leading-relaxed">
-                      Proje ayarları, koordinatlar, baz vektörleri, ham RINEX (.obs/.nav) ölçüleri ve dengeleme raporunu sıfır veri kaybı ve kriptografik tahrifat korumasıyla tek tıkla yükleyin.
+                      Proje ayarları, koordinatlar, baz vektörleri, klasörlü Rover/Base RINEX (.o/.g/.n), IGS .SP3 yörünge, .ATX anten kalibrasyonları ve dengeleme raporunu HMAC korumasıyla tek tıkla yükleyin.
                     </p>
                   </div>
                 </div>
@@ -742,7 +775,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                           <button
                             onClick={(e) => handleDownloadProjectZip(p, e)}
                             className="p-1.5 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
-                            title="Tam Proje Arşivi İndir (.zip: JSON + Ham RINEX + Rapor - HMAC Korumalı)"
+                            title="Tam Proje Arşivi İndir (.zip: Rover/Base RINEX + SP3 + ATX + Rapor - HMAC Korumalı)"
                           >
                             <Archive className="w-4 h-4 text-emerald-600" />
                           </button>

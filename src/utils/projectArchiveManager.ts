@@ -4,12 +4,13 @@
  * 
  * Secure GNSS Project Archive Manager (.zip)
  * Client-side 100% offline, zero-leak archive bundling and extraction using JSZip.
- * Embeds HMAC-SHA256 digital signatures on the manifest and every raw RINEX file
+ * Embeds HMAC-SHA256 digital signatures on the manifest and every raw GNSS file
+ * (.o/.g/.n Rover & Base RINEX, .SP3 precise orbits, .ATX antenna calibrations)
  * to guarantee cryptographic anti-tamper protection and zero data loss.
  */
 
 import JSZip from 'jszip';
-import { SavedProject } from './projectStorage';
+import { SavedProject, ProjectNavFileRef } from './projectStorage';
 import {
   signBackupData,
   verifyBackupIntegrity,
@@ -20,7 +21,31 @@ import {
   verifyArchiveManifest,
   ArchiveVerificationResult,
 } from './backupIntegrity';
-import { loadRinexFileFromOpfs, saveRinexFileToOpfs, listRinexFilesInOpfs } from './opfsStorage';
+import {
+  loadRinexFileFromOpfs,
+  saveRinexFileToOpfs,
+  listRinexFilesInOpfs,
+  saveSp3FileToOpfs,
+  loadSp3FileFromOpfs,
+  listSp3FilesInOpfs,
+  saveAtxFileToOpfs,
+  loadAtxFileFromOpfs,
+  listAtxFilesInOpfs,
+} from './opfsStorage';
+import {
+  buildProjectAntexContent,
+  parseAntexContent,
+  saveMultipleCustomAntennas,
+} from './antennaCatalogManager';
+import {
+  BroadcastEphemeris,
+  IonoParameters,
+  Sp3OrbitData,
+  parseFullSp3File,
+  parseRinexNavDetailed,
+  mergeEphemerisMaps,
+} from './rinexNavParser';
+import { Station } from '../types/gnss';
 
 export interface ExportArchiveProgress {
   percent: number;
@@ -39,7 +64,30 @@ export interface ImportArchiveProgress {
 export interface ImportArchiveResult {
   project: SavedProject;
   restoredRinexFiles: string[];
+  restoredSp3Data?: Sp3OrbitData | null;
+  restoredEphemerisMap?: Record<string, BroadcastEphemeris[]>;
+  restoredIonoParams?: IonoParameters;
+  restoredNavFileRefs?: ProjectNavFileRef[];
+  restoredAtxCount?: number;
   integrity: ArchiveVerificationResult;
+}
+
+const NAV_FILE_EXT_REGEX = /\.(nav|\d{2}[gnpl]|[gnpl])$/i;
+
+function getStationRole(st: Station): 'rover' | 'base' {
+  if (st.type === 'CORS' || (st.isFixed?.x && st.isFixed?.y && st.isFixed?.z)) {
+    return 'base';
+  }
+  return 'rover';
+}
+
+function getFileStem(fileName: string): string {
+  return fileName.replace(/\.[^.]+$/, '').toUpperCase();
+}
+
+function getFourCharPrefix(fileName: string): string {
+  const clean = fileName.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  return clean.length >= 4 ? clean.slice(0, 4) : clean;
 }
 
 /**
@@ -128,43 +176,56 @@ function generateProjectSummaryText(project: SavedProject): string {
 /**
  * Generates README_ARSIV.txt instructions
  */
-function generateReadmeText(project: SavedProject, rinexFilesCount: number): string {
+function generateReadmeText(
+  project: SavedProject,
+  counts: {
+    roverRinex: number;
+    baseRinex: number;
+    sharedNav: number;
+    sp3Count: number;
+    atxAntennaCount: number;
+  }
+): string {
   return `================================================================================
            GNSS NİRENGİ PROJESİ TAM ARŞİV PAKETİ (HMAC GÜVENLİKLİ)
 ================================================================================
 
-Proje Adı        : ${project.name}
-Proje ID         : ${project.id}
-Arşiv Tarihi     : ${new Date().toISOString()}
-İstasyon Sayısı  : ${project.stationCount || Object.keys(project.data?.stations || {}).length}
-Baz Sayısı       : ${project.baselineCount || (project.data?.baselines || []).length}
-Ham RINEX Dosyası: ${rinexFilesCount} adet
+Proje Adı           : ${project.name}
+Proje ID            : ${project.id}
+Arşiv Tarihi        : ${new Date().toISOString()}
+İstasyon Sayısı     : ${project.stationCount || Object.keys(project.data?.stations || {}).length}
+Baz Sayısı          : ${project.baselineCount || (project.data?.baselines || []).length}
+Rover RINEX (.o/.g/.n): ${counts.roverRinex} adet
+Base RINEX (.o/.g/.n) : ${counts.baseRinex} adet
+Paylaşılan NAV      : ${counts.sharedNav} adet
+IGS Hassas Yörünge  : ${counts.sp3Count} adet (.SP3)
+ANTEX Anten Modeli  : ${counts.atxAntennaCount} adet (.ATX)
 
-BU ARŞİV HAKKINDA:
------------------
-Bu .zip arşivi, projenin hem hesaplanan nihai koordinat ve dengeleme sonuçlarını
-hem de hesaplamada kullanılan ham RINEX gözlem (.obs, .24o) ve navigasyon (.nav)
-dosyalarını tek bir pakette sıfır veri kaybıyla saklar.
+KLASÖR YAPISI:
+--------------
+• rinex/rover/              -> Rover (gezici/arazi) noktalarına ait .o, .g, .n RINEX dosyaları
+• rinex/base/               -> Base (TUSAGA/CORS sabit) noktalarına ait .o, .g, .n RINEX dosyaları
+• rinex/nav/                -> (Varsa) tüm ağ için ortak yüklenmiş genel navigasyon dosyaları
+• sp3/                      -> IGS Hassas Yörünge Elemanları (.SP3) dosyası
+• antex/                    -> Projede yer alan RINEX istasyonlarına ait IGS ANTEX 1.4 (.atx) anten kalibrasyonları
+• proje_verileri.json       -> İmzalı proje ayarları, istasyonlar, bazlar ve dengeleme sonuçları
+• dengeleme_ozeti.txt       -> Okunabilir 3B ağ dengeleme hesap özeti
+• archive_manifest.json     -> Tüm dosyaların SHA-256 ve HMAC-SHA256 güvenlik manifestosu
 
 GÜVENLİK VE BÜTÜNLÜK (HMAC-SHA256):
 -----------------------------------
-Arşiv içindeki "archive_manifest.json" dosyası tüm dosyaların (RINEX ölçüleri dahil)
+Arşiv içindeki "archive_manifest.json" dosyası tüm dosyaların (RINEX, SP3 ve ATX dahil)
 kriptografik SHA-256 hash özetlerini ve gizli anahtarlı HMAC-SHA256 dijital
 imzasını içerir.
 
-Bu paketteki herhangi bir RINEX dosyasında veya koordinat satırında yapılacak
-1 baytlık değişiklik dahi sistem tarafından otomatik olarak tespit edilir ve
-tahrifat uyarısı verilir.
+Bu paketteki herhangi bir dosyada yapılacak 1 baytlık değişiklik dahi sistem
+tarafından otomatik olarak tespit edilir ve tahrifat uyarısı verilir.
 
 GERİ YÜKLEME (RESTORE):
 -----------------------
-BSR Maps GNSS Nirengi uygulamasında "Tam Proje Arşivi Yükle (.zip)" butonuna
-tıklayıp bu dosyayı seçtiğinizde:
-1. Tüm HMAC ve SHA-256 doğrulamaları otomatik yapılır.
-2. Proje verileri anında yüklenir.
-3. Ham RINEX dosyaları tarayıcının güvenli yerel diskine (OPFS) geri aktarılır.
-
-BSR Maps Geodesy & GNSS Systems
+Nirengi Hesabı uygulamasında "Tam Proje Arşivi Yükle (.zip)" butonuna tıklayıp
+bu dosyayı seçtiğinizde tüm proje verileri, ham .o/.g/.n RINEX dosyaları,
+.SP3 yörünge dosyası ve .ATX anten kalibrasyonları otomatik olarak geri yüklenir.
 `;
 }
 
@@ -180,13 +241,13 @@ export async function exportSecureProjectZipArchive(
   onProgress?.({
     percent: 5,
     stage: 'SCANNING',
-    message: 'Proje istasyonları ve OPFS ham RINEX dosyaları taranıyor...',
+    message: 'Proje istasyonları, RINEX (.o/.g/.n), SP3 ve ATX verileri taranıyor...',
   });
 
   // 1. Prepare signed project JSON payload
   const exportPayload = {
     app: 'BSR Maps - Nirengi Hesabı',
-    version: '1.0',
+    version: '1.1',
     exportedAt: new Date().toISOString(),
     id: project.id,
     name: project.name,
@@ -204,6 +265,9 @@ export async function exportSecureProjectZipArchive(
       baselines: project.data?.baselines,
       loopClosures: project.data?.loopClosures,
       adjustmentResult: project.data?.adjustmentResult || project.data?.unconstrainedResult,
+      navFiles: project.data?.navFiles,
+      loadedSp3File: project.data?.loadedSp3File,
+      uploadedAtxFiles: project.data?.uploadedAtxFiles,
     },
   };
   const signedPayload = signBackupData(exportPayload);
@@ -214,95 +278,225 @@ export async function exportSecureProjectZipArchive(
   const summaryText = generateProjectSummaryText(project);
   const summaryBytes = new TextEncoder().encode(summaryText);
 
-  // 3. Collect all raw RINEX files from OPFS
+  // 3. Collect all raw RINEX files from OPFS and classify into rinex/rover/ and rinex/base/
   const stations = project.data?.stations || {};
-  const rinexFileMap = new Map<string, Uint8Array>();
+  const archiveFileEntries = new Map<string, Uint8Array>();
 
-  const rinexFolderNamesToSearch = new Set<string>();
+  interface QueuedRinexFile {
+    fileName: string;
+    folder: 'rinex/rover' | 'rinex/base' | 'rinex/nav';
+  }
+  const queuedRinexByName = new Map<string, QueuedRinexFile>();
+  const roverStems = new Set<string>();
+  const baseStems = new Set<string>();
+  const roverPrefixes = new Set<string>();
+  const basePrefixes = new Set<string>();
+
   for (const st of Object.values(stations)) {
-    if (st.occupation?.fileName) {
-      rinexFolderNamesToSearch.add(st.occupation.fileName);
+    const obsFileName = st.opfsFileName || st.occupation?.fileName;
+    if (!obsFileName) continue;
+    const role = getStationRole(st);
+    const folder = role === 'base' ? 'rinex/base' : 'rinex/rover';
+    queuedRinexByName.set(obsFileName, { fileName: obsFileName, folder });
+
+    const stem = getFileStem(obsFileName);
+    const prefix = getFourCharPrefix(obsFileName);
+    const stnPrefix = st.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 4);
+    if (role === 'base') {
+      if (stem) baseStems.add(stem);
+      if (prefix) basePrefixes.add(prefix);
+      if (stnPrefix) basePrefixes.add(stnPrefix);
+    } else {
+      if (stem) roverStems.add(stem);
+      if (prefix) roverPrefixes.add(prefix);
+      if (stnPrefix) roverPrefixes.add(stnPrefix);
     }
   }
 
-  // Also query all stored OPFS files in case user uploaded nav or other project files
+  const inferNavFolder = (fileName: string, explicitRole?: 'rover' | 'base' | 'shared'): 'rinex/rover' | 'rinex/base' | 'rinex/nav' => {
+    if (explicitRole === 'rover') return 'rinex/rover';
+    if (explicitRole === 'base') return 'rinex/base';
+
+    const stem = getFileStem(fileName);
+    const prefix = getFourCharPrefix(fileName);
+    const matchesBase = (stem && baseStems.has(stem)) || (prefix && basePrefixes.has(prefix));
+    const matchesRover = (stem && roverStems.has(stem)) || (prefix && roverPrefixes.has(prefix));
+    if (matchesBase && !matchesRover) return 'rinex/base';
+    if (matchesRover && !matchesBase) return 'rinex/rover';
+    return 'rinex/nav';
+  };
+
+  // Explicit nav files tracked in project metadata
+  for (const navRef of project.data?.navFiles || []) {
+    if (!navRef?.fileName) continue;
+    const existing = queuedRinexByName.get(navRef.fileName);
+    const folder = inferNavFolder(navRef.fileName, navRef.role);
+    if (!existing || (existing.folder === 'rinex/nav' && folder !== 'rinex/nav')) {
+      queuedRinexByName.set(navRef.fileName, { fileName: navRef.fileName, folder });
+    }
+  }
+
+  // Fallback: discover matching .g / .n / .p / .l / .nav files in OPFS if not yet tracked
   try {
     const storedList = await listRinexFilesInOpfs();
+    const hasExplicitNavs = (project.data?.navFiles?.length || 0) > 0;
     for (const stored of storedList) {
-      if (rinexFolderNamesToSearch.has(stored.name) || stored.name.endsWith('.nav') || stored.name.endsWith('.24n') || stored.name.endsWith('.25n') || stored.name.endsWith('.rnx')) {
-        rinexFolderNamesToSearch.add(stored.name);
+      if (queuedRinexByName.has(stored.name)) continue;
+      if (!NAV_FILE_EXT_REGEX.test(stored.name)) continue;
+      const inferredFolder = inferNavFolder(stored.name, 'shared');
+      // Include if it directly matches a project station's stem/prefix OR if project has no explicit nav list yet
+      if (inferredFolder !== 'rinex/nav' || !hasExplicitNavs) {
+        queuedRinexByName.set(stored.name, { fileName: stored.name, folder: inferredFolder });
       }
     }
   } catch (err) {
     console.warn('OPFS list check warning:', err);
   }
 
-  let fileIndex = 0;
-  const totalRinexFiles = rinexFolderNamesToSearch.size;
+  const queuedList = Array.from(queuedRinexByName.values());
+  let roverRinexCount = 0;
+  let baseRinexCount = 0;
+  let sharedNavCount = 0;
 
-  for (const fileName of rinexFolderNamesToSearch) {
-    fileIndex++;
+  for (let idx = 0; idx < queuedList.length; idx++) {
+    const item = queuedList[idx];
     onProgress?.({
-      percent: 10 + Math.round((fileIndex / Math.max(1, totalRinexFiles)) * 30),
+      percent: 10 + Math.round(((idx + 1) / Math.max(1, queuedList.length)) * 25),
       stage: 'SCANNING',
-      currentFile: fileName,
-      message: `Ham RINEX dosyası okunuyor: ${fileName} (${fileIndex}/${totalRinexFiles})`,
+      currentFile: item.fileName,
+      message: `Ham RINEX dosyası okunuyor: ${item.fileName} (${idx + 1}/${queuedList.length})`,
     });
 
     try {
-      const file = await loadRinexFileFromOpfs(fileName);
+      const file = await loadRinexFileFromOpfs(item.fileName);
       if (file) {
         const buffer = await file.arrayBuffer();
-        rinexFileMap.set(fileName, new Uint8Array(buffer));
+        archiveFileEntries.set(`${item.folder}/${item.fileName}`, new Uint8Array(buffer));
+        if (item.folder === 'rinex/rover') roverRinexCount++;
+        else if (item.folder === 'rinex/base') baseRinexCount++;
+        else sharedNavCount++;
       }
     } catch (err) {
-      console.warn(`Could not load RINEX file ${fileName} from OPFS:`, err);
+      console.warn(`Could not load RINEX file ${item.fileName} from OPFS:`, err);
     }
   }
 
-  const readmeText = generateReadmeText(project, rinexFileMap.size);
+  // 4. Collect IGS Precise Orbit (.SP3) file
+  let sp3Count = 0;
+  const candidateSp3Names: string[] = [];
+  if (project.data?.loadedSp3File?.fileName) {
+    candidateSp3Names.push(project.data.loadedSp3File.fileName);
+    candidateSp3Names.push(project.data.loadedSp3File.fileName.replace(/\.gz$/i, ''));
+  }
+  if (candidateSp3Names.length === 0) {
+    try {
+      const storedSp3 = await listSp3FilesInOpfs();
+      if (storedSp3.length === 1) {
+        candidateSp3Names.push(storedSp3[0]);
+      }
+    } catch {
+      // Ignore listing failure
+    }
+  }
+
+  for (const sp3Name of candidateSp3Names) {
+    if (!sp3Name) continue;
+    try {
+      const sp3File = await loadSp3FileFromOpfs(sp3Name);
+      if (sp3File) {
+        onProgress?.({
+          percent: 38,
+          stage: 'SCANNING',
+          currentFile: sp3File.name,
+          message: `IGS Hassas Yörünge (.SP3) ekleniyor: ${sp3File.name}`,
+        });
+        const buf = await sp3File.arrayBuffer();
+        archiveFileEntries.set(`sp3/${sp3File.name}`, new Uint8Array(buf));
+        sp3Count = 1;
+        break;
+      }
+    } catch (err) {
+      console.warn(`Could not load SP3 file ${sp3Name} from OPFS:`, err);
+    }
+  }
+
+  // 5. Collect / synthesize ANTEX (.ATX) antenna calibration data for all RINEX stations in the project
+  let atxAntennaCount = 0;
+  try {
+    const rawAtxTexts: string[] = [];
+    const atxNamesToInspect = new Set<string>(project.data?.uploadedAtxFiles || []);
+    try {
+      const allStoredAtx = await listAtxFilesInOpfs();
+      allStoredAtx.forEach((n) => atxNamesToInspect.add(n));
+    } catch {
+      // Ignore
+    }
+
+    for (const atxName of atxNamesToInspect) {
+      const atxFile = await loadAtxFileFromOpfs(atxName);
+      if (atxFile) {
+        rawAtxTexts.push(await atxFile.text());
+      }
+    }
+
+    const antexBundle = buildProjectAntexContent(stations, rawAtxTexts);
+    if (antexBundle.antennaCount > 0 && antexBundle.content) {
+      onProgress?.({
+        percent: 42,
+        stage: 'SCANNING',
+        currentFile: 'proje_antenleri.atx',
+        message: `Proje anten kalibrasyonları (.ATX) hazırlanıyor (${antexBundle.antennaCount} model)...`,
+      });
+      archiveFileEntries.set('antex/proje_antenleri.atx', new TextEncoder().encode(antexBundle.content));
+      atxAntennaCount = antexBundle.antennaCount;
+    }
+  } catch (err) {
+    console.warn('Could not build project ANTEX archive file:', err);
+  }
+
+  const readmeText = generateReadmeText(project, {
+    roverRinex: roverRinexCount,
+    baseRinex: baseRinexCount,
+    sharedNav: sharedNavCount,
+    sp3Count,
+    atxAntennaCount,
+  });
   const readmeBytes = new TextEncoder().encode(readmeText);
 
-  // 4. Hashing Phase: Compute SHA-256 for all files to be included in archive
+  // 6. Hashing Phase: Compute SHA-256 for all files to be included in archive
   onProgress?.({
     percent: 45,
     stage: 'HASHING',
     message: 'Tüm dosyalara ait kriptografik SHA-256 özetleri hesaplanıyor...',
   });
 
-  const manifestFiles: ArchiveManifestFile[] = [];
+  const manifestFiles: ArchiveManifestFile[] = [
+    {
+      path: 'proje_verileri.json',
+      size: jsonBytes.length,
+      sha256: sha256Hex(jsonBytes),
+    },
+    {
+      path: 'dengeleme_ozeti.txt',
+      size: summaryBytes.length,
+      sha256: sha256Hex(summaryBytes),
+    },
+    {
+      path: 'README_ARSIV.txt',
+      size: readmeBytes.length,
+      sha256: sha256Hex(readmeBytes),
+    },
+  ];
 
-  // Add JSON file
-  manifestFiles.push({
-    path: 'proje_verileri.json',
-    size: jsonBytes.length,
-    sha256: sha256Hex(jsonBytes),
-  });
-
-  // Add summary text
-  manifestFiles.push({
-    path: 'dengeleme_ozeti.txt',
-    size: summaryBytes.length,
-    sha256: sha256Hex(summaryBytes),
-  });
-
-  // Add readme
-  manifestFiles.push({
-    path: 'README_ARSIV.txt',
-    size: readmeBytes.length,
-    sha256: sha256Hex(readmeBytes),
-  });
-
-  // Add all RINEX files
-  rinexFileMap.forEach((bytes, fileName) => {
+  archiveFileEntries.forEach((bytes, archivePath) => {
     manifestFiles.push({
-      path: `rinex/${fileName}`,
+      path: archivePath,
       size: bytes.length,
       sha256: sha256Hex(bytes),
     });
   });
 
-  // 5. Signing Phase: Generate HMAC-SHA256 signature for the manifest
+  // 7. Signing Phase: Generate HMAC-SHA256 signature for the manifest
   onProgress?.({
     percent: 60,
     stage: 'SIGNING',
@@ -311,7 +505,7 @@ export async function exportSecureProjectZipArchive(
 
   const manifestData: Omit<ArchiveManifest, 'signature' | 'integrity'> = {
     app: 'BSR Maps - Nirengi Hesabı & GNSS Arşiv Yöneticisi',
-    version: '1.0',
+    version: '1.1',
     projectId: project.id,
     projectName: project.name,
     createdAt: new Date().toISOString(),
@@ -320,20 +514,17 @@ export async function exportSecureProjectZipArchive(
   const signedManifest = signArchiveManifest(manifestData);
   const manifestBytes = new TextEncoder().encode(JSON.stringify(signedManifest, null, 2));
 
-  // 6. Assembly Phase: Build JSZip hierarchy
+  // 8. Assembly Phase: Build JSZip hierarchy
   zip.file('archive_manifest.json', manifestBytes);
   zip.file('proje_verileri.json', jsonBytes);
   zip.file('dengeleme_ozeti.txt', summaryBytes);
   zip.file('README_ARSIV.txt', readmeBytes);
 
-  const rinexZipFolder = zip.folder('rinex');
-  if (rinexZipFolder) {
-    rinexFileMap.forEach((bytes, fileName) => {
-      rinexZipFolder.file(fileName, bytes);
-    });
-  }
+  archiveFileEntries.forEach((bytes, archivePath) => {
+    zip.file(archivePath, bytes);
+  });
 
-  // 7. Compression Phase
+  // 9. Compression Phase
   onProgress?.({
     percent: 70,
     stage: 'COMPRESSING',
@@ -446,7 +637,7 @@ export async function importSecureProjectZipArchive(
   onProgress?.({
     percent: 55,
     stage: 'VERIFYING_HASHES',
-    message: 'Ham RINEX ve proje dosyalarının SHA-256 özetleri kontrol ediliyor...',
+    message: 'Ham RINEX, SP3, ATX ve proje dosyalarının SHA-256 özetleri kontrol ediliyor...',
   });
 
   const verification = verifyArchiveManifest(manifest, actualFiles);
@@ -460,7 +651,6 @@ export async function importSecureProjectZipArchive(
   // 3. Find and verify project JSON
   let projectJsonBytes = actualFiles.get('proje_verileri.json');
   if (!projectJsonBytes) {
-    // Try finding any root .json
     for (const [path, bytes] of actualFiles.entries()) {
       if (path.endsWith('.json') && path !== 'archive_manifest.json') {
         projectJsonBytes = bytes;
@@ -482,33 +672,54 @@ export async function importSecureProjectZipArchive(
     throw new Error('Proje veri dosyasının (JSON) iç HMAC bütünlüğü bozulmuş.');
   }
 
-  // 4. Extract RINEX files to OPFS
+  // 4. Extract RINEX (.o/.g/.n), SP3, and ATX files to OPFS and hydrate memory state
   onProgress?.({
     percent: 75,
     stage: 'EXTRACTING_OPFS',
-    message: 'Ham RINEX dosyaları güvenli yerel depolama alanına (OPFS) aktarılıyor...',
+    message: 'RINEX, SP3 ve ATX dosyaları güvenli yerel depolama alanına (OPFS) aktarılıyor...',
   });
 
   const restoredRinexFiles: string[] = [];
-  const rinexFilesToExtract: Array<{ name: string; bytes: Uint8Array }> = [];
+  const restoredNavFileRefs: ProjectNavFileRef[] = [];
+  let restoredEphemerisMap: Record<string, BroadcastEphemeris[]> = {};
+  let restoredIonoParams: IonoParameters | undefined;
+  let restoredSp3Data: Sp3OrbitData | null = null;
+  let restoredAtxCount = 0;
+
+  const filesToExtract: Array<{
+    kind: 'rinex' | 'sp3' | 'antex';
+    role?: 'rover' | 'base' | 'shared';
+    name: string;
+    bytes: Uint8Array;
+  }> = [];
 
   actualFiles.forEach((bytes, path) => {
     if (path.startsWith('rinex/')) {
-      const fileName = path.replace(/^rinex\//, '');
-      if (fileName) {
-        rinexFilesToExtract.push({ name: fileName, bytes });
-      }
+      const fileName = path.split('/').pop() || '';
+      if (!fileName) return;
+      const role: 'rover' | 'base' | 'shared' = path.startsWith('rinex/rover/')
+        ? 'rover'
+        : path.startsWith('rinex/base/')
+        ? 'base'
+        : 'shared';
+      filesToExtract.push({ kind: 'rinex', role, name: fileName, bytes });
+    } else if (path.startsWith('sp3/')) {
+      const fileName = path.split('/').pop() || '';
+      if (fileName) filesToExtract.push({ kind: 'sp3', name: fileName, bytes });
+    } else if (path.startsWith('antex/')) {
+      const fileName = path.split('/').pop() || '';
+      if (fileName) filesToExtract.push({ kind: 'antex', name: fileName, bytes });
     }
   });
 
   let extractedCount = 0;
-  for (const item of rinexFilesToExtract) {
+  for (const item of filesToExtract) {
     extractedCount++;
     onProgress?.({
-      percent: 75 + Math.round((extractedCount / Math.max(1, rinexFilesToExtract.length)) * 22),
+      percent: 75 + Math.round((extractedCount / Math.max(1, filesToExtract.length)) * 22),
       stage: 'EXTRACTING_OPFS',
       currentFile: item.name,
-      message: `RINEX dosyası yerel diske kaydediliyor: ${item.name}`,
+      message: `Dosya yerel diske kaydediliyor: ${item.name}`,
     });
 
     const file = new File([item.bytes as unknown as BlobPart], item.name, {
@@ -516,32 +727,85 @@ export async function importSecureProjectZipArchive(
       lastModified: Date.now(),
     });
 
-    await saveRinexFileToOpfs(file);
-    restoredRinexFiles.push(item.name);
+    if (item.kind === 'rinex') {
+      await saveRinexFileToOpfs(file);
+      restoredRinexFiles.push(item.name);
+      if (NAV_FILE_EXT_REGEX.test(item.name)) {
+        try {
+          const navText = new TextDecoder().decode(item.bytes);
+          const detailed = parseRinexNavDetailed(navText);
+          if (Object.keys(detailed.satellites).length > 0) {
+            restoredEphemerisMap = mergeEphemerisMaps(restoredEphemerisMap, detailed.satellites);
+          }
+          if (detailed.iono?.alpha && detailed.iono?.beta) {
+            restoredIonoParams = detailed.iono;
+          }
+          restoredNavFileRefs.push({ fileName: item.name, role: item.role || 'shared' });
+        } catch {
+          // Non-fatal nav parse issue
+        }
+      }
+    } else if (item.kind === 'sp3') {
+      await saveSp3FileToOpfs(file);
+      try {
+        const sp3Text = new TextDecoder().decode(item.bytes);
+        const parsedSp3 = parseFullSp3File(sp3Text, item.name);
+        if (parsedSp3) {
+          restoredSp3Data = parsedSp3;
+        }
+      } catch {
+        // Non-fatal SP3 parse issue
+      }
+    } else if (item.kind === 'antex') {
+      await saveAtxFileToOpfs(file);
+      try {
+        const atxText = new TextDecoder().decode(item.bytes);
+        const parsedAnts = parseAntexContent(atxText);
+        if (parsedAnts.length > 0) {
+          saveMultipleCustomAntennas(parsedAnts);
+          restoredAtxCount += parsedAnts.length;
+        }
+      } catch {
+        // Non-fatal ANTEX parse issue
+      }
+    }
   }
 
   onProgress?.({
     percent: 100,
     stage: 'COMPLETED',
-    message: `Arşiv başarıyla doğrulandı ve açıldı! (${restoredRinexFiles.length} ham RINEX dosyası kurtarıldı)`,
+    message: `Arşiv başarıyla doğrulandı ve açıldı! (${restoredRinexFiles.length} RINEX${restoredSp3Data ? ', 1 SP3' : ''}${restoredAtxCount > 0 ? `, ${restoredAtxCount} ATX` : ''} kurtarıldı)`,
   });
+
+  const restoredData = parsedProject.data || {};
+  if (restoredNavFileRefs.length > 0 && (!restoredData.navFiles || restoredData.navFiles.length === 0)) {
+    restoredData.navFiles = restoredNavFileRefs;
+  }
+  if (restoredSp3Data && !restoredData.loadedSp3File) {
+    restoredData.loadedSp3File = restoredSp3Data.summary;
+  }
 
   const projectObj: SavedProject = {
     id: parsedProject.id || 'project-' + Date.now(),
     name: parsedProject.name || parsedProject.projectName || 'Arşivden Yüklenen Proje',
     calculatedAt: parsedProject.calculatedAt,
     updatedAt: new Date().toLocaleDateString('tr-TR') + ' ' + new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
-    stationCount: parsedProject.stationCount ?? (parsedProject.data?.stations ? Object.keys(parsedProject.data.stations).length : 0),
-    baselineCount: parsedProject.baselineCount ?? (parsedProject.data?.baselines ? parsedProject.data.baselines.length : 0),
+    stationCount: parsedProject.stationCount ?? (restoredData.stations ? Object.keys(restoredData.stations).length : 0),
+    baselineCount: parsedProject.baselineCount ?? (restoredData.baselines ? restoredData.baselines.length : 0),
     pointCount: parsedProject.pointCount ?? parsedProject.stationCount,
     sigma0: parsedProject.sigma0,
     isAccepted: parsedProject.isAccepted,
-    data: parsedProject.data,
+    data: restoredData,
   };
 
   return {
     project: projectObj,
     restoredRinexFiles,
+    restoredSp3Data,
+    restoredEphemerisMap,
+    restoredIonoParams,
+    restoredNavFileRefs,
+    restoredAtxCount,
     integrity: verification,
   };
 }

@@ -184,3 +184,96 @@ export function getCachedFilesRecord(): Record<string, File> {
   return out;
 }
 
+// ============================================================================
+// Generic Project Asset OPFS Directories (SP3 Precise Orbits & ANTEX Antennas)
+// ============================================================================
+
+const SP3_DIR_NAME = 'gnss_sp3_files';
+const ATX_DIR_NAME = 'gnss_atx_files';
+
+const memorySp3Cache = new Map<string, File>();
+const memoryAtxCache = new Map<string, File>();
+
+async function getNamedOpfsDirectory(dirName: string): Promise<FileSystemDirectoryHandle | null> {
+  if (!isOpfsSupported()) return null;
+  try {
+    const root = await navigator.storage.getDirectory();
+    return await root.getDirectoryHandle(dirName, { create: true });
+  } catch (err) {
+    console.warn(`OPFS directory (${dirName}) error:`, err);
+    return null;
+  }
+}
+
+async function saveAssetToOpfs(dirName: string, cache: Map<string, File>, file: File): Promise<void> {
+  cache.set(file.name, file);
+  const dir = await getNamedOpfsDirectory(dirName);
+  if (dir) {
+    try {
+      const handle = await dir.getFileHandle(file.name, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(file);
+      await writable.close();
+    } catch (err) {
+      console.warn(`Failed writing ${file.name} to OPFS/${dirName}:`, err);
+    }
+  }
+}
+
+async function loadAssetFromOpfs(dirName: string, cache: Map<string, File>, fileName: string): Promise<File | null> {
+  const cached = cache.get(fileName);
+  if (cached) return cached;
+  const dir = await getNamedOpfsDirectory(dirName);
+  if (dir) {
+    try {
+      const handle = await dir.getFileHandle(fileName, { create: false });
+      const file = await handle.getFile();
+      cache.set(fileName, file);
+      return file;
+    } catch {
+      // Fall through to cache check
+    }
+  }
+  return cache.get(fileName) || null;
+}
+
+async function listAssetsInOpfs(dirName: string, cache: Map<string, File>): Promise<string[]> {
+  const names = new Set<string>(cache.keys());
+  const dir = await getNamedOpfsDirectory(dirName);
+  if (dir) {
+    try {
+      for await (const [name, handle] of (dir as any).entries()) {
+        if (handle.kind === 'file') {
+          names.add(name);
+        }
+      }
+    } catch (err) {
+      console.warn(`Error listing OPFS/${dirName}:`, err);
+    }
+  }
+  return Array.from(names);
+}
+
+export async function saveSp3FileToOpfs(file: File): Promise<void> {
+  await saveAssetToOpfs(SP3_DIR_NAME, memorySp3Cache, file);
+}
+
+export async function loadSp3FileFromOpfs(fileName: string): Promise<File | null> {
+  return loadAssetFromOpfs(SP3_DIR_NAME, memorySp3Cache, fileName);
+}
+
+export async function listSp3FilesInOpfs(): Promise<string[]> {
+  return listAssetsInOpfs(SP3_DIR_NAME, memorySp3Cache);
+}
+
+export async function saveAtxFileToOpfs(file: File): Promise<void> {
+  await saveAssetToOpfs(ATX_DIR_NAME, memoryAtxCache, file);
+}
+
+export async function loadAtxFileFromOpfs(fileName: string): Promise<File | null> {
+  return loadAssetFromOpfs(ATX_DIR_NAME, memoryAtxCache, fileName);
+}
+
+export async function listAtxFilesInOpfs(): Promise<string[]> {
+  return listAssetsInOpfs(ATX_DIR_NAME, memoryAtxCache);
+}
