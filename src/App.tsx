@@ -57,7 +57,7 @@ import { LoopClosureTab } from './components/LoopClosureTab';
 import { AdjustmentTab } from './components/AdjustmentTab';
 import { ReportExportTab } from './components/ReportExportTab';
 import { HomeTab } from './components/HomeTab';
-import { PWAInstallButton } from './components/PwaControls';
+import { PWAInstallButton, OfflineIndicator } from './components/PwaControls';
 import {
   SavedProject,
   ProjectNavFileRef,
@@ -922,6 +922,9 @@ export default function App() {
 
   return (
     <div className="bg-slate-50 text-slate-800 font-sans min-h-screen flex flex-col antialiased">
+      {/* Offline Connectivity Indicator */}
+      <OfflineIndicator />
+
       {/* Top Header */}
       <header className="bg-slate-900 text-white shadow-md border-b border-slate-800 no-print sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3">

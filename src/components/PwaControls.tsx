@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, CheckCircle2, Smartphone, X } from 'lucide-react';
+import { Download, CheckCircle2, Smartphone, Wifi, WifiOff, X } from 'lucide-react';
 
 interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
@@ -136,5 +136,49 @@ export const PWAInstallButton: React.FC = () => {
         </div>
       )}
     </>
+  );
+};
+
+/**
+ * Online / Offline connectivity badge
+ */
+export const OfflineIndicator: React.FC = () => {
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  if (isOnline) {
+    return (
+      <div
+        className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[11px] font-medium"
+        title="Çevrimiçi - Harita ve servisler aktif"
+      >
+        <Wifi className="w-3.5 h-3.5" />
+        <span className="hidden md:inline">Çevrimiçi</span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-[11px] font-medium animate-pulse"
+      title="Çevrimdışı Mod - Uygulama yerel önbellekten çalışıyor"
+    >
+      <WifiOff className="w-3.5 h-3.5" />
+      <span>Çevrimdışı Mod</span>
+    </div>
   );
 };
