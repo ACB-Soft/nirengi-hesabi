@@ -22,7 +22,6 @@ import {
   FileText,
   Download,
   Printer,
-  Table,
   CheckCircle2,
   AlertTriangle,
   Award,
@@ -30,13 +29,9 @@ import {
   Layers,
   Globe,
   FileCode,
-  Sparkles,
   Share2,
   Sliders,
-  ShieldCheck,
-  Check,
   Archive,
-  Lock,
   Loader2,
 } from 'lucide-react';
 import { exportSecureProjectZipArchive, triggerBlobDownload } from '../utils/projectArchiveManager';

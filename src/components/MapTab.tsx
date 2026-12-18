@@ -13,9 +13,6 @@ import {
   Layers,
   Eye,
   Maximize2,
-  Info,
-  CheckCircle2,
-  AlertTriangle,
 } from 'lucide-react';
 
 interface Props {

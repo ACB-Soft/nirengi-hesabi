@@ -24,23 +24,14 @@ import { TopconOccupationViewer } from './TopconOccupationViewer';
 import {
   Radio,
   Clock,
-  Activity,
-  Layers,
   Satellite,
   Compass,
   Sliders,
-  Sparkles,
-  Info,
   Calendar,
-  CheckCircle2,
   AlertTriangle,
   BarChart2,
   Filter,
-  Download,
-  Eye,
-  RefreshCw,
   Upload,
-  Maximize2,
 } from 'lucide-react';
 
 export type ViewWindowMode = 'occupation' | 'skyplot' | 'snr';

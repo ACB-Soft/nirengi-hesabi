@@ -11,6 +11,11 @@
 
 import { NoaaAntennaCalibration, NOAA_ANTCAL_CATALOG } from '../data/noaaAntcal';
 import { AntennaData, Station } from '../types/gnss';
+import {
+  calculateCorrectedAntennaHeight,
+  calculateAntennaPhaseCenterHeight,
+} from './geodesy';
+import { saveAtxFileToOpfs } from './opfsStorage';
 
 export const CUSTOM_ANTEX_STORAGE_KEY = 'bsr_custom_antex_catalog_v1';
 export const HIDDEN_BUILTIN_ANTEX_KEY = 'bsr_hidden_builtin_antex_v1';
@@ -188,18 +193,6 @@ export function saveMultipleCustomAntennas(
   } catch (err) {
     console.error('Toplu anten kataloğu kaydedilirken hata:', err);
     return { added: 0, updated: 0, total: 0 };
-  }
-}
-
-/**
- * Clears user custom antenna catalog and restores built-in antennas
- */
-export function clearCustomAntennaCatalog(): void {
-  try {
-    localStorage.removeItem(CUSTOM_ANTEX_STORAGE_KEY);
-    localStorage.removeItem(HIDDEN_BUILTIN_ANTEX_KEY);
-  } catch (err) {
-    console.error('Anten kataloğu temizlenirken hata:', err);
   }
 }
 
@@ -773,4 +766,169 @@ export function buildProjectAntexContent(
     models: Array.from(entries.keys()),
   };
 }
+
+/**
+ * Applies a GNSS antenna calibration model cleanly onto a Station,
+ * updating ARP/APC offsets, PCV tables, and Ground/ARP/APC elevation levels.
+ */
+export function applyCalibrationToStation(
+  station: Station,
+  cal: NoaaAntennaCalibration,
+  source?: 'CUSTOM_ATX' | 'BUILTIN'
+): Station {
+  const isSlant = station.antenna?.heightType === 'slant';
+  const effectiveOffset = isSlant ? (cal.verticalOffset || 0) : 0;
+  const corrected = calculateCorrectedAntennaHeight(
+    station.antenna?.heightType || 'vertical',
+    station.antenna?.measuredHeight || 0,
+    cal.radius,
+    effectiveOffset
+  );
+  const apcCalc = calculateAntennaPhaseCenterHeight(
+    station.antenna?.heightType || 'vertical',
+    station.antenna?.measuredHeight || 0,
+    cal.radius,
+    effectiveOffset,
+    cal.pcoL1?.u ?? 0,
+    cal.pcoL2?.u ?? 0,
+    'L3'
+  );
+  const baseGroundH = station.groundH ?? station.h;
+  const resolvedSource =
+    source ||
+    (getCustomAntennaCatalog().some(
+      (c) => c.model.trim().toUpperCase() === cal.model.trim().toUpperCase()
+    )
+      ? 'CUSTOM_ATX'
+      : 'BUILTIN');
+
+  return {
+    ...station,
+    groundH: baseGroundH,
+    arpH: Number((baseGroundH + apcCalc.hArp).toFixed(4)),
+    apcH: Number((baseGroundH + apcCalc.hApcL3).toFixed(4)),
+    antenna: {
+      ...station.antenna,
+      model: cal.model,
+      radius: cal.radius,
+      verticalOffset: effectiveOffset,
+      correctedHeight: corrected,
+      pcoL1: cal.pcoL1,
+      pcoL2: cal.pcoL2,
+      pcvZenith: cal.pcvZenith,
+      ...(cal.pcvL2Zenith ? { pcvL2Zenith: cal.pcvL2Zenith } : {}),
+      isCalibrated: true,
+      calibrationSource: resolvedSource,
+    },
+  };
+}
+
+export interface BatchAtxImportResult {
+  parsedAntennas: NoaaAntennaCalibration[];
+  savedAtxNames: string[];
+  catalogStats: { added: number; updated: number; total: number };
+  updatedStations: Record<string, Station>;
+  updatedStationNames: string[];
+}
+
+/**
+ * Shared importer for `.atx` / `.atx.gz` / `.txt` ANTEX files:
+ * decompresses gzip if needed, persists raw ATX to OPFS, saves models into the
+ * custom antenna catalog, and recalibrates any matching or uncalibrated stations.
+ */
+export async function importAtxFilesToCatalogAndStations(
+  files: FileList | File[],
+  stations: Record<string, Station> = {},
+  options?: { targetStationId?: string; recalibrateAllMatching?: boolean }
+): Promise<BatchAtxImportResult> {
+  const selectedFiles = Array.from(files);
+  const parsedAntennas: NoaaAntennaCalibration[] = [];
+  const savedAtxNames: string[] = [];
+
+  for (const file of selectedFiles) {
+    try {
+      const isGz = file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip');
+      let text = '';
+      if (isGz) {
+        const ds = new DecompressionStream('gzip');
+        const stream = file.stream().pipeThrough(ds);
+        text = await new Response(stream).text();
+      } else {
+        text = await file.text();
+      }
+
+      if (!text) continue;
+      const parsed = parseAntexContent(text);
+      if (parsed.length > 0) {
+        const atxName = isGz ? file.name.replace(/\.gz$/i, '') : file.name;
+        const atxFile = isGz
+          ? new File([text], atxName, { type: 'text/plain', lastModified: file.lastModified })
+          : file;
+        await saveAtxFileToOpfs(atxFile).catch(() => {});
+        savedAtxNames.push(atxName);
+        parsedAntennas.push(...parsed);
+      }
+    } catch (err) {
+      console.error('ATX dosya okuma hatası:', file.name, err);
+    }
+  }
+
+  if (parsedAntennas.length === 0) {
+    return {
+      parsedAntennas: [],
+      savedAtxNames: [],
+      catalogStats: { added: 0, updated: 0, total: getCustomAntennaCatalog().length },
+      updatedStations: {},
+      updatedStationNames: [],
+    };
+  }
+
+  const catalogStats = saveMultipleCustomAntennas(parsedAntennas);
+  const updatedStations: Record<string, Station> = {};
+  const updatedStationNames: string[] = [];
+  const targetStationId = options?.targetStationId;
+
+  if (targetStationId && stations[targetStationId]) {
+    const st = stations[targetStationId];
+    let calMatch: NoaaAntennaCalibration | undefined = parsedAntennas.find(
+      (a) =>
+        a.model.trim().toUpperCase() ===
+        (st.antenna?.model || st.antenna?.rawRinexModel || '').trim().toUpperCase()
+    );
+    if (!calMatch && parsedAntennas.length === 1) {
+      calMatch = parsedAntennas[0];
+    }
+    if (!calMatch) {
+      const found = findAntennaInCatalog(st.antenna?.model || st.antenna?.rawRinexModel || '');
+      if (found) calMatch = found.calibration;
+    }
+
+    if (calMatch) {
+      const updated = applyCalibrationToStation(st, calMatch, 'CUSTOM_ATX');
+      updatedStations[st.id] = updated;
+      updatedStationNames.push(updated.name);
+    }
+  }
+
+  for (const st of Object.values(stations)) {
+    if (targetStationId && st.id === targetStationId) continue;
+    if (!options?.recalibrateAllMatching && isStationAntennaCalibrated(st)) continue;
+
+    const match = findAntennaInCatalog(st.antenna?.model || st.antenna?.rawRinexModel || st.name);
+    if (match) {
+      const updated = applyCalibrationToStation(st, match.calibration, match.source);
+      updatedStations[st.id] = updated;
+      updatedStationNames.push(updated.name);
+    }
+  }
+
+  return {
+    parsedAntennas,
+    savedAtxNames,
+    catalogStats,
+    updatedStations,
+    updatedStationNames,
+  };
+}
+
 

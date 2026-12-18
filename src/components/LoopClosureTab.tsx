@@ -12,10 +12,7 @@ import {
   RotateCcw,
   CheckCircle2,
   AlertTriangle,
-  Play,
   Layers,
-  ChevronRight,
-  ShieldCheck,
   Zap,
 } from 'lucide-react';
 

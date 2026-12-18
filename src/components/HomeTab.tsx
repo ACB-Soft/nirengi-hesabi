@@ -6,8 +6,6 @@ import {
   exportSecureProjectZipArchive,
   importSecureProjectZipArchive,
   triggerBlobDownload,
-  ExportArchiveProgress,
-  ImportArchiveProgress,
   ImportArchiveResult,
 } from '../utils/projectArchiveManager';
 import { HomeAntennaCatalogSection } from './HomeAntennaCatalogSection';
@@ -19,7 +17,6 @@ import {
   MapPin,
   CheckCircle2,
   AlertTriangle,
-  FileCode,
   Trash2,
   Download,
   X,
@@ -27,14 +24,9 @@ import {
   Pencil,
   Check,
   Share2,
-  Radio,
-  Sliders,
   ShieldCheck,
   ShieldAlert,
-  BarChart3,
-  FileText,
   Archive,
-  FileArchive,
   Loader2,
   Lock,
 } from 'lucide-react';
@@ -254,7 +246,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       onShowToast?.(`"${p.name}" tam proje arşivi (.zip) HMAC korumalı olarak indirildi.`);
     } catch (err: any) {
       console.error('Archive export error:', err);
-      alert(`Arşiv dışa aktarılırken hata oluştu: ${err?.message || err}`);
+      setTamperError({
+        title: 'Arşiv Dışa Aktarım Hatası',
+        message: `Arşiv dışa aktarılırken hata oluştu: ${err?.message || err}`,
+      });
     } finally {
       setTimeout(() => {
         setArchiveProgress(null);

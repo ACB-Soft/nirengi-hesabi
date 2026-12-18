@@ -16,7 +16,6 @@ import {
 import {
   Share2,
   Cpu,
-  CheckCircle2,
   AlertTriangle,
   Plus,
   Trash2,
@@ -25,15 +24,7 @@ import {
   Play,
   Check,
   RefreshCw,
-  Compass,
-  Satellite,
-  Layers,
-  Sparkles,
-  Sliders,
   X,
-  FileText,
-  Activity,
-  Zap,
   Upload,
   Orbit,
 } from 'lucide-react';

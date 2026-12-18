@@ -13,28 +13,22 @@ import {
   Station,
   BaselineVector,
   AntennaHeightType,
-  StationType,
   IgsOrbitInfo,
   IgsSp3File,
   JobConfig,
 } from '../types/gnss';
 import { JobConfigTab } from './JobConfigTab';
 import { QcSkyplotTab } from './QcSkyplotTab';
+import { AntennaCatalogModal } from './HomeAntennaCatalogSection';
 import {
   calculateCorrectedAntennaHeight,
   calculateAntennaPhaseCenterHeight,
   isValidSlantAntennaHeight,
-  parseRinexHeader,
-  parseAntexFile,
   getGpsWeekDay,
   getShortAntennaName,
   adjustDateStringToTimeZone,
   getIgsProductDetails,
-  computeStationCoordinates,
-  ecefToGeodetic,
-  geodeticToEcef,
   geodeticToTM,
-  tmToGeodetic,
   reduceApcEcefToGroundMarker,
 } from '../utils/geodesy';
 import {
@@ -47,11 +41,9 @@ import {
 } from '../utils/rinexNavParser';
 import { runSppForStation } from '../utils/gnssSpp';
 import {
-  NOAA_ANTCAL_CATALOG,
   NoaaAntennaCalibration,
   matchAntennaInNoaaCatalog,
 } from '../data/noaaAntcal';
-import { OccupationViewTab } from './OccupationViewTab';
 import {
   parseRinexFile,
   parseFullRinexObservations,
@@ -62,20 +54,17 @@ import {
   getCachedFilesRecord,
   loadRinexFileFromOpfs,
   saveSp3FileToOpfs,
-  saveAtxFileToOpfs,
 } from '../utils/opfsStorage';
 import { ProjectNavFileRef } from '../utils/projectStorage';
 import {
-  parseAntexContent,
-  saveMultipleCustomAntennas,
-  saveCustomAntenna,
-  getCustomAntennaCatalog,
   getAllKnownAntennas,
   findAntennaInCatalog,
   isStationAntennaCalibrated,
   getUncalibratedStations,
   isStationHeightTypeConfirmed,
   getUnconfirmedHeightTypeStations,
+  applyCalibrationToStation,
+  importAtxFilesToCatalogAndStations,
 } from '../utils/antennaCatalogManager';
 import {
   classifyStationDuration,
@@ -86,26 +75,19 @@ import {
   Radio,
   Upload,
   Trash2,
-  Check,
   X,
   Sliders,
-  Search,
   CheckCircle2,
   Activity,
   Edit2,
   Save,
-  Layers,
   Compass,
   Satellite,
   Download,
   ShieldCheck,
-  Globe2,
-  Database,
   Info,
   FileCode,
   Sparkles,
-  Table,
-  FileSpreadsheet,
   Settings,
   ChevronDown,
   ChevronUp,
@@ -194,9 +176,6 @@ export const StationsAntennaTab: React.FC<Props> = ({
 
   const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
 
-  // Popup Modal States
-  const [occupationModalStationId, setOccupationModalStationId] = useState<string | null>(null);
-
   // Station Properties Edit Modal State
   const [editStation, setEditStation] = useState<Station | null>(null);
   const [editName, setEditName] = useState<string>('');
@@ -207,12 +186,9 @@ export const StationsAntennaTab: React.FC<Props> = ({
   const [editDeltaN, setEditDeltaN] = useState<number>(0);
   const [editDeltaE, setEditDeltaE] = useState<number>(0);
 
-  // Dedicated Antenna Selection Modal State (from NOAA catalog)
+  // Dedicated Antenna Selection Modal State (shared AntennaCatalogModal)
   const [isAntennaModalOpen, setIsAntennaModalOpen] = useState(false);
   const [antennaModalStationId, setAntennaModalStationId] = useState<string>('');
-  const [modalSearchQuery, setModalSearchQuery] = useState('');
-  const [modalManufacturer, setModalManufacturer] = useState<string>('ALL');
-  const [modalCategory, setModalCategory] = useState<string>('ALL');
 
   // IGS Orbit Product State
   const [localLoadedSp3File, setLocalLoadedSp3File] = useState<IgsSp3File | null>(null);
@@ -268,28 +244,11 @@ export const StationsAntennaTab: React.FC<Props> = ({
     return getShortWarningDurationStations(sortedStations, minSessionMinutes, recommendedSessionMinutes);
   }, [sortedStations, minSessionMinutes, recommendedSessionMinutes]);
 
-  // All known antennas (Built-in NOAA ANTCAL + User-Uploaded Custom ATX)
-  const allKnownAntennas = useMemo(() => {
-    return getAllKnownAntennas();
+  // Known antenna count for quick badge
+  const antennaCatalogCount = useMemo(() => {
+    void catalogVersion;
+    return getAllKnownAntennas().length;
   }, [catalogVersion]);
-
-  const manufacturers = useMemo(
-    () => Array.from(new Set(allKnownAntennas.map((a) => a.manufacturer))).sort(),
-    [allKnownAntennas]
-  );
-
-  const modalFilteredAntennas = useMemo(() => {
-    return allKnownAntennas.filter((ant) => {
-      const matchesMan = modalManufacturer === 'ALL' || ant.manufacturer === modalManufacturer;
-      const matchesCat = modalCategory === 'ALL' || ant.category === modalCategory;
-      const matchesQuery =
-        modalSearchQuery === '' ||
-        ant.model.toLowerCase().includes(modalSearchQuery.toLowerCase()) ||
-        ant.displayName.toLowerCase().includes(modalSearchQuery.toLowerCase()) ||
-        ant.manufacturer.toLowerCase().includes(modalSearchQuery.toLowerCase());
-      return matchesMan && matchesCat && matchesQuery;
-    });
-  }, [allKnownAntennas, modalManufacturer, modalCategory, modalSearchQuery]);
 
   const handleToggleFixed = (id: string) => {
     const st = stations[id];
@@ -503,184 +462,35 @@ export const StationsAntennaTab: React.FC<Props> = ({
     }
   };
 
-  const handleGeneralUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const files = Array.from(e.target.files);
-      e.target.value = '';
-      void processRinexFiles(files);
-    }
-  };
-
   /**
    * Process and save uploaded ATX files to permanent custom catalog and update affected stations
    */
   const processAtxFiles = async (files: FileList | File[], targetStationId?: string) => {
-    const selectedFiles = Array.from(files);
-    if (selectedFiles.length === 0) return;
+    const result = await importAtxFilesToCatalogAndStations(files, stations, { targetStationId });
 
-    const allParsed: NoaaAntennaCalibration[] = [];
-    const savedAtxNames: string[] = [];
-
-    for (let i = 0; i < selectedFiles.length; i++) {
-      const file = selectedFiles[i];
-      try {
-        let text = '';
-        const isGz = file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip');
-        if (isGz) {
-          const ds = new DecompressionStream('gzip');
-          const stream = file.stream().pipeThrough(ds);
-          text = await new Response(stream).text();
-        } else {
-          text = await file.text();
-        }
-
-        if (text) {
-          const parsed = parseAntexContent(text);
-          if (parsed.length > 0) {
-            const atxName = isGz ? file.name.replace(/\.gz$/i, '') : file.name;
-            const atxFile = isGz
-              ? new File([text], atxName, { type: 'text/plain', lastModified: file.lastModified })
-              : file;
-            await saveAtxFileToOpfs(atxFile).catch(() => {});
-            savedAtxNames.push(atxName);
-          }
-          allParsed.push(...parsed);
-        }
-      } catch (err: any) {
-        console.error('ATX dosya okuma hatası:', file.name, err);
-      }
-    }
-
-    if (allParsed.length === 0) {
+    if (result.parsedAntennas.length === 0) {
       setUploadFeedback('Geçerli bir ANTEX (.atx) anten kalibrasyon parametresi tespit edilemedi.');
       return;
     }
 
-    if (savedAtxNames.length > 0 && onAtxFilesSaved) {
-      onAtxFilesSaved(savedAtxNames);
+    if (result.savedAtxNames.length > 0 && onAtxFilesSaved) {
+      onAtxFilesSaved(result.savedAtxNames);
     }
 
-    // CRITICAL: Save all newly uploaded antennas to persistent catalog (localStorage)
-    const stats = saveMultipleCustomAntennas(allParsed);
     setCatalogVersion((v) => v + 1);
 
-    // Now update stations with new calibrations
-    const updatedStationNames: string[] = [];
-
-    // If targetStationId specified, calibrate that specific station
-    if (targetStationId && stations[targetStationId]) {
-      const st = stations[targetStationId];
-      let calMatch: NoaaAntennaCalibration | undefined = allParsed.find(
-        (a) => a.model.trim().toUpperCase() === (st.antenna?.model || st.antenna?.rawRinexModel || '').trim().toUpperCase()
-      );
-      if (!calMatch && allParsed.length === 1) {
-        calMatch = allParsed[0];
-      }
-      if (!calMatch) {
-        const found = findAntennaInCatalog(st.antenna?.model || st.antenna?.rawRinexModel || '');
-        if (found) calMatch = found.calibration;
-      }
-
-      if (calMatch) {
-        const isSlant = st.antenna?.heightType === 'slant';
-        const effectiveOffset = isSlant ? (calMatch.verticalOffset || 0) : 0;
-        const corrected = calculateCorrectedAntennaHeight(
-          st.antenna?.heightType || 'vertical',
-          st.antenna?.measuredHeight || 0,
-          calMatch.radius,
-          effectiveOffset
-        );
-        const apcCalc = calculateAntennaPhaseCenterHeight(
-          st.antenna?.heightType || 'vertical',
-          st.antenna?.measuredHeight || 0,
-          calMatch.radius,
-          effectiveOffset,
-          calMatch.pcoL1?.u ?? 0,
-          calMatch.pcoL2?.u ?? 0,
-          'L3'
-        );
-        const baseGroundH = st.groundH ?? st.h;
-
-        const updated: Station = {
-          ...st,
-          groundH: baseGroundH,
-          arpH: Number((baseGroundH + apcCalc.hArp).toFixed(4)),
-          apcH: Number((baseGroundH + apcCalc.hApcL3).toFixed(4)),
-          antenna: {
-            ...st.antenna,
-            model: calMatch.model,
-            radius: calMatch.radius,
-            verticalOffset: effectiveOffset,
-            correctedHeight: corrected,
-            pcoL1: calMatch.pcoL1,
-            pcoL2: calMatch.pcoL2,
-            pcvZenith: calMatch.pcvZenith,
-            ...(calMatch.pcvL2Zenith ? { pcvL2Zenith: calMatch.pcvL2Zenith } : {}),
-            isCalibrated: true,
-            calibrationSource: 'CUSTOM_ATX',
-          },
-        };
-        onUpdateStation(updated);
-        updatedStationNames.push(updated.name);
-      }
-    }
-
-    // Check all other stations that are uncalibrated or match newly added models
-    for (const st of Object.values(stations)) {
-      if (targetStationId && st.id === targetStationId) continue;
-      const isCurrentlyCal = isStationAntennaCalibrated(st);
-      if (!isCurrentlyCal) {
-        const matchRes = findAntennaInCatalog(st.antenna?.model || st.antenna?.rawRinexModel || st.name);
-        if (matchRes) {
-          const cal = matchRes.calibration;
-          const isSlant = st.antenna?.heightType === 'slant';
-          const effectiveOffset = isSlant ? (cal.verticalOffset || 0) : 0;
-          const corrected = calculateCorrectedAntennaHeight(
-            st.antenna?.heightType || 'vertical',
-            st.antenna?.measuredHeight || 0,
-            cal.radius,
-            effectiveOffset
-          );
-          const apcCalc = calculateAntennaPhaseCenterHeight(
-            st.antenna?.heightType || 'vertical',
-            st.antenna?.measuredHeight || 0,
-            cal.radius,
-            effectiveOffset,
-            cal.pcoL1?.u ?? 0,
-            cal.pcoL2?.u ?? 0,
-            'L3'
-          );
-          const baseGroundH = st.groundH ?? st.h;
-
-          const updated: Station = {
-            ...st,
-            groundH: baseGroundH,
-            arpH: Number((baseGroundH + apcCalc.hArp).toFixed(4)),
-            apcH: Number((baseGroundH + apcCalc.hApcL3).toFixed(4)),
-            antenna: {
-              ...st.antenna,
-              model: cal.model,
-              radius: cal.radius,
-              verticalOffset: effectiveOffset,
-              correctedHeight: corrected,
-              pcoL1: cal.pcoL1,
-              pcoL2: cal.pcoL2,
-              pcvZenith: cal.pcvZenith,
-              ...(cal.pcvL2Zenith ? { pcvL2Zenith: cal.pcvL2Zenith } : {}),
-              isCalibrated: true,
-              calibrationSource: matchRes.source,
-            },
-          };
-          onUpdateStation(updated);
-          updatedStationNames.push(updated.name);
-        }
+    if (Object.keys(result.updatedStations).length > 0) {
+      if (onUpdateStationsBatch) {
+        onUpdateStationsBatch(result.updatedStations);
+      } else {
+        Object.values(result.updatedStations).forEach(onUpdateStation);
       }
     }
 
     setUploadFeedback(
-      `${allParsed.length} adet ANTEX anten kalibrasyon modeli ayrıştırıldı ve kataloga kalıcı olarak kaydedildi (${stats.total} toplam anten). ${
-        updatedStationNames.length > 0
-          ? `[${updatedStationNames.join(', ')}] noktaları başarıyla kalibre edildi.`
+      `${result.parsedAntennas.length} adet ANTEX anten kalibrasyon modeli ayrıştırıldı ve kataloga kalıcı olarak kaydedildi (${result.catalogStats.total} toplam anten). ${
+        result.updatedStationNames.length > 0
+          ? `[${result.updatedStationNames.join(', ')}] noktaları başarıyla kalibre edildi.`
           : 'Mevcut ağda eşleşen noktalar güncellendi.'
       }`
     );
@@ -860,61 +670,13 @@ export const StationsAntennaTab: React.FC<Props> = ({
 
   const handleOpenAntennaModalForStation = (stId: string) => {
     setAntennaModalStationId(stId);
-    const targetSt = stations[stId];
-    if (targetSt && targetSt.antenna?.model) {
-      setModalSearchQuery(targetSt.antenna.model.trim());
-    } else {
-      setModalSearchQuery('');
-    }
     setIsAntennaModalOpen(true);
   };
 
   const handleSelectNoaaAntenna = (stationId: string, ant: NoaaAntennaCalibration) => {
     const targetSt = stations[stationId];
-    const isSlant = targetSt.antenna.heightType === 'slant';
-    const effectiveOffset = isSlant ? (ant.verticalOffset || 0) : 0;
-    const corrected = calculateCorrectedAntennaHeight(
-      targetSt.antenna.heightType,
-      targetSt.antenna.measuredHeight,
-      ant.radius,
-      effectiveOffset
-    );
-
-    const pcoL1_u = ant.pcoL1?.u ?? 0;
-    const pcoL2_u = ant.pcoL2?.u ?? 0;
-    const apcCalc = calculateAntennaPhaseCenterHeight(
-      targetSt.antenna?.heightType || 'vertical',
-      targetSt.antenna?.measuredHeight || 0,
-      ant.radius,
-      effectiveOffset,
-      pcoL1_u,
-      pcoL2_u,
-      'L3'
-    );
-    const baseGroundH = targetSt.groundH ?? targetSt.h;
-
-    const updated: Station = {
-      ...targetSt,
-      groundH: baseGroundH,
-      arpH: Number((baseGroundH + apcCalc.hArp).toFixed(4)),
-      apcH: Number((baseGroundH + apcCalc.hApcL3).toFixed(4)),
-      antenna: {
-        ...targetSt.antenna,
-        model: ant.model,
-        radius: ant.radius,
-        verticalOffset: effectiveOffset,
-        correctedHeight: corrected,
-        pcoL1: ant.pcoL1,
-        pcoL2: ant.pcoL2,
-        pcvZenith: ant.pcvZenith,
-        ...(ant.pcvL2Zenith ? { pcvL2Zenith: ant.pcvL2Zenith } : {}),
-        isCalibrated: true,
-        calibrationSource: getCustomAntennaCatalog().some((c) => c.model.trim().toUpperCase() === ant.model.trim().toUpperCase())
-          ? 'CUSTOM_ATX'
-          : 'BUILTIN',
-      },
-    };
-
+    if (!targetSt) return;
+    const updated = applyCalibrationToStation(targetSt, ant);
     onUpdateStation(updated);
     setUploadFeedback(`"${targetSt.name}" noktasına anten kalibrasyonu atandı: ${ant.displayName}`);
   };
@@ -1007,7 +769,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
               title="NOAA ANTCAL ve özel yüklenen anten kalibrasyon kataloğunu görüntüle"
             >
               <FileCode className="w-3.5 h-3.5 text-sky-600" />
-              <span>ATX Anten Kataloğu ({allKnownAntennas.length})</span>
+              <span>ATX Anten Kataloğu ({antennaCatalogCount})</span>
             </button>
 
             {sortedStations.length > 0 && (
@@ -1641,38 +1403,6 @@ export const StationsAntennaTab: React.FC<Props> = ({
       )}
 
       {/* ========================================================================= */}
-      {/* 1. OCCUPATION VIEW POPUP MODAL */}
-      {/* ========================================================================= */}
-      {occupationModalStationId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in duration-150">
-            <div className="p-4 border-b border-slate-200 bg-slate-900 text-white flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2">
-                <Activity className="w-5 h-5 text-emerald-400" />
-                <h3 className="font-bold text-base">
-                  Oturum ve Uydu Takip Grafiği (Occupation View): {stations[occupationModalStationId]?.name}
-                </h3>
-              </div>
-              <button
-                onClick={() => setOccupationModalStationId(null)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-5 overflow-y-auto flex-1 custom-scrollbar">
-              <OccupationViewTab
-                stations={stations}
-                selectedStationId={occupationModalStationId}
-                onSelectStation={(id) => setOccupationModalStationId(id)}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
       {/* 2. STATION PROPERTIES EDIT POPUP MODAL */}
       {/* ========================================================================= */}
       {editStation && (
@@ -2026,182 +1756,33 @@ export const StationsAntennaTab: React.FC<Props> = ({
       )}
 
       {/* ========================================================================= */}
-      {/* 4. NOAA ANTCAL SELECTION MODAL */}
+      {/* 4. SHARED NOAA / IGS ANTENNA CATALOG MODAL */}
       {/* ========================================================================= */}
-      {isAntennaModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in duration-150">
-            {/* Modal Header */}
-            <div className="p-5 border-b border-slate-200 bg-slate-900 text-white flex items-center justify-between">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Sliders className="w-4 h-4 text-sky-400" />
-                  <h3 className="font-bold text-base">
-                    NOAA NGS ANTCAL &amp; IGS20 Anten Kalibrasyon Kataloğu
-                  </h3>
-                </div>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  {antennaModalStationId ? (
-                    <>Seçilen Nokta: <strong>{stations[antennaModalStationId]?.name || antennaModalStationId}</strong> &bull; Resmi NOAA / IGS &amp; Özel ATX Parametreleri</>
-                  ) : (
-                    <>Kalıcı Anten Veritabanı &bull; {allKnownAntennas.length} Anten Modeli Kayıtlı</>
-                  )}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <label className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs rounded-lg shadow-2xs transition flex items-center gap-1.5 cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Yeni ATX Yükle</span>
-                  <input
-                    type="file"
-                    accept=".atx,.txt,.atx.gz,.ATX,.TXT"
-                    multiple
-                    onChange={handleBatchAtxUpload}
-                    className="hidden"
-                  />
-                </label>
-                <button
-                  onClick={() => setIsAntennaModalOpen(false)}
-                  className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Filter Controls */}
-            <div className="p-4 border-b border-slate-200 bg-slate-50 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <div className="relative sm:col-span-1">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
-                  <input
-                    type="text"
-                    placeholder="Model veya marka ara (örn: Zephyr, TRM, CHC, LEI)..."
-                    value={modalSearchQuery}
-                    onChange={(e) => setModalSearchQuery(e.target.value)}
-                    className="w-full pl-8 pr-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
-                  />
-                </div>
-
-                <div>
-                  <select
-                    value={modalManufacturer}
-                    onChange={(e) => setModalManufacturer(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-medium"
-                  >
-                    <option value="ALL">Tüm Markalar ({allKnownAntennas.length})</option>
-                    {manufacturers.map((m) => (
-                      <option key={m} value={m}>
-                        {m} ({allKnownAntennas.filter((a) => a.manufacturer === m).length})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <select
-                    value={modalCategory}
-                    onChange={(e) => setModalCategory(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-medium"
-                  >
-                    <option value="ALL">Tüm Anten Tipleri</option>
-                    <option value="CORS / Choke Ring">CORS / Choke Ring</option>
-                    <option value="Geodetic Base">Jeodezik Sabit (Base)</option>
-                    <option value="Rover / SmartAntenna">Gezici / SmartAntenna (Rover)</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {/* Antenna List */}
-            <div className="p-4 overflow-y-auto flex-1 custom-scrollbar divide-y divide-slate-100">
-              {modalFilteredAntennas.length === 0 ? (
-                <div className="py-12 text-center text-slate-400 text-xs">
-                  Arama kriterlerine uygun anten kalibrasyon modeli bulunamadı. Yukarıdaki "Yeni ATX Yükle" butonundan anten ATX dosyanızı içeri aktarabilirsiniz.
-                </div>
-              ) : (
-                modalFilteredAntennas.map((ant) => {
-                  const targetStation = antennaModalStationId ? stations[antennaModalStationId] : null;
-                  const isCurrent =
-                    targetStation &&
-                    targetStation.antenna?.model &&
-                    targetStation.antenna.model.trim().toUpperCase() === ant.model.trim().toUpperCase();
-
-                  const isCustom = getCustomAntennaCatalog().some(
-                    (c) => c.model.trim().toUpperCase() === ant.model.trim().toUpperCase()
-                  );
-
-                  return (
-                    <div
-                      key={ant.model}
-                      className={`py-3 px-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 transition rounded-lg ${
-                        isCurrent ? 'bg-sky-50/80 ring-1 ring-sky-300' : ''
-                      }`}
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-slate-900 text-xs">{ant.displayName}</span>
-                          <span className="bg-slate-100 text-slate-700 text-[10px] font-mono px-2 py-0.5 rounded border border-slate-200">
-                            {ant.manufacturer}
-                          </span>
-                          {isCustom && (
-                            <span className="bg-purple-100 text-purple-800 text-[10px] font-bold px-2 py-0.5 rounded border border-purple-200">
-                              Özel ATX
-                            </span>
-                          )}
-                        </div>
-                        <div className="font-mono text-[11px] text-slate-500 flex items-center gap-3 flex-wrap">
-                          <span>Model: <strong className="text-slate-800">{ant.model}</strong></span>
-                          <span>Radome: <strong>{ant.radome}</strong></span>
-                          <span>PCO Up: <strong>L1: +{ant.pcoL1?.u?.toFixed(1) || 0} mm / L2: +{ant.pcoL2?.u?.toFixed(1) || 0} mm</strong></span>
-                        </div>
-                      </div>
-
-                      <div className="shrink-0 flex items-center gap-2">
-                        {antennaModalStationId ? (
-                          isCurrent ? (
-                            <span className="px-3 py-1.5 bg-emerald-100 text-emerald-800 font-bold text-xs rounded-lg flex items-center gap-1 border border-emerald-300">
-                              <Check className="w-3.5 h-3.5" />
-                              <span>Mevcut Model</span>
-                            </span>
-                          ) : (
-                            <button
-                              onClick={() => {
-                                handleSelectNoaaAntenna(antennaModalStationId, ant);
-                                setIsAntennaModalOpen(false);
-                              }}
-                              className="px-3.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs rounded-lg shadow-xs cursor-pointer transition"
-                            >
-                              Bu Anteni Noktaya Ata
-                            </button>
-                          )
-                        ) : (
-                          <span className="text-[11px] text-slate-400 font-medium">
-                            Katalogda Kayıtlı
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="p-3 bg-slate-50 border-t border-slate-200 flex justify-between items-center text-xs text-slate-500">
-              <span>
-                Toplam {modalFilteredAntennas.length} / {allKnownAntennas.length} anten listeleniyor ({getCustomAntennaCatalog().length} özel ATX).
-              </span>
-              <button
-                onClick={() => setIsAntennaModalOpen(false)}
-                className="px-4 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
-              >
-                Kapat
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <AntennaCatalogModal
+        isOpen={isAntennaModalOpen}
+        onClose={() => setIsAntennaModalOpen(false)}
+        onShowToast={(msg) => setUploadFeedback(msg)}
+        assignTargetStation={antennaModalStationId ? stations[antennaModalStationId] || null : null}
+        onSelectAntennaForStation={(ant) => {
+          if (antennaModalStationId) {
+            handleSelectNoaaAntenna(antennaModalStationId, ant);
+          }
+        }}
+        stations={stations}
+        onAfterAtxImport={(res) => {
+          setCatalogVersion((v) => v + 1);
+          if (res.savedAtxNames.length > 0 && onAtxFilesSaved) {
+            onAtxFilesSaved(res.savedAtxNames);
+          }
+          if (Object.keys(res.updatedStations).length > 0) {
+            if (onUpdateStationsBatch) {
+              onUpdateStationsBatch(res.updatedStations);
+            } else {
+              Object.values(res.updatedStations).forEach(onUpdateStation);
+            }
+          }
+        }}
+      />
 
       {/* ========================================================================= */}
       {/* 5. KALİTE KONTROL (QC) & GNSS GÖRÜNTÜLEME MODAL PENCERESİ */}

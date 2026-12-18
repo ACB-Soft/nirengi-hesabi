@@ -9,7 +9,6 @@
  */
 
 import { BaselineVector, Station, SolutionStatus } from '../types/gnss';
-import { degToRad, calculateCorrectedAntennaHeight } from './geodesy';
 import {
   PreparedStationData,
   WorkerBaselineJob,
@@ -79,41 +78,6 @@ export interface DoubleDifferenceSolution {
   zwdEstimatedMm?: number;
   tideCorrectionApplied?: boolean;
   diagnostics?: string;
-}
-
-/**
- * Computes antenna Phase Center Offset (PCO) + ARP Height in ECEF frame
- */
-export function computeAntennaEcefOffset(st: Station): { dx: number; dy: number; dz: number } {
-  const pcoL1 = st.antenna.pcoL1 || { n: 0, e: 0, u: 0 };
-  const pcoL2 = st.antenna.pcoL2 || { n: 0, e: 0, u: 0 };
-
-  const c1 = 2.545728;
-  const c2 = 1.545728;
-  const pcoE_m = (c1 * pcoL1.e - c2 * pcoL2.e) / 1000.0 + (st.antenna.deltaE || 0);
-  const pcoN_m = (c1 * pcoL1.n - c2 * pcoL2.n) / 1000.0 + (st.antenna.deltaN || 0);
-  const pcoU_m = (c1 * pcoL1.u - c2 * pcoL2.u) / 1000.0;
-
-  const arpHeightM = calculateCorrectedAntennaHeight(
-    st.antenna.heightType,
-    st.antenna.measuredHeight,
-    st.antenna.radius,
-    st.antenna.verticalOffset
-  );
-  const totalUp_m = arpHeightM + pcoU_m;
-
-  const phi = degToRad(st.lat);
-  const lam = degToRad(st.lon);
-  const sPhi = Math.sin(phi);
-  const cPhi = Math.cos(phi);
-  const sLam = Math.sin(lam);
-  const cLam = Math.cos(lam);
-
-  const dEcefX = -sLam * pcoE_m - sPhi * cLam * pcoN_m + cPhi * cLam * totalUp_m;
-  const dEcefY = cLam * pcoE_m - sPhi * sLam * pcoN_m + cPhi * sLam * totalUp_m;
-  const dEcefZ = cPhi * pcoN_m + sPhi * totalUp_m;
-
-  return { dx: dEcefX, dy: dEcefY, dz: dEcefZ };
 }
 
 /**

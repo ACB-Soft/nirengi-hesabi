@@ -1,17 +1,17 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { NoaaAntennaCalibration } from '../data/noaaAntcal';
+import { Station } from '../types/gnss';
 import {
   getAllKnownAntennas,
   getCustomAntennaCatalog,
   getHiddenBuiltinAntennas,
-  parseAntexContent,
-  saveMultipleCustomAntennas,
+  importAtxFilesToCatalogAndStations,
+  BatchAtxImportResult,
   saveOrUpdateAntennaInCatalog,
   deleteAntennaFromCatalog,
   restoreHiddenBuiltinAntennas,
   formatAntexModel20,
 } from '../utils/antennaCatalogManager';
-import { saveAtxFileToOpfs } from '../utils/opfsStorage';
 import {
   Sliders,
   Plus,
@@ -28,6 +28,17 @@ import {
 
 interface HomeAntennaCatalogSectionProps {
   onShowToast?: (msg: string) => void;
+}
+
+export interface AntennaCatalogModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onShowToast?: (msg: string) => void;
+  /** Optional: when assigning an antenna to a specific station from StationsAntennaTab */
+  assignTargetStation?: Station | null;
+  onSelectAntennaForStation?: (ant: NoaaAntennaCalibration) => void;
+  stations?: Record<string, Station>;
+  onAfterAtxImport?: (result: BatchAtxImportResult) => void;
 }
 
 interface AntennaFormState {
@@ -104,10 +115,15 @@ function createFormFromAntenna(ant: NoaaAntennaCalibration): AntennaFormState {
   };
 }
 
-export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps> = ({
+export const AntennaCatalogModal: React.FC<AntennaCatalogModalProps> = ({
+  isOpen,
+  onClose,
   onShowToast,
+  assignTargetStation = null,
+  onSelectAntennaForStation,
+  stations = {},
+  onAfterAtxImport,
 }) => {
-  const [isCatalogModalOpen, setIsCatalogModalOpen] = useState(false);
   const [catalogVersion, setCatalogVersion] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [manufacturerFilter, setManufacturerFilter] = useState('ALL');
@@ -121,6 +137,16 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
 
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const atxInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setConfirmDeleteKey(null);
+    if (assignTargetStation?.antenna?.model) {
+      setSearchQuery(assignTargetStation.antenna.model.trim());
+    } else if (!assignTargetStation) {
+      setSearchQuery('');
+    }
+  }, [isOpen, assignTargetStation?.id]);
 
   const allAntennas = useMemo(() => {
     void catalogVersion;
@@ -254,93 +280,72 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
     e.target.value = '';
     if (selectedFiles.length === 0) return;
 
-    let totalParsed: NoaaAntennaCalibration[] = [];
-    for (let i = 0; i < selectedFiles.length; i++) {
-      const text = await selectedFiles[i].text();
-      const parsed = parseAntexContent(text);
-      if (parsed.length > 0) {
-        await saveAtxFileToOpfs(selectedFiles[i]).catch(() => {});
-      }
-      totalParsed = totalParsed.concat(parsed);
-    }
+    const result = await importAtxFilesToCatalogAndStations(selectedFiles, stations, {
+      targetStationId: assignTargetStation?.id,
+    });
 
-    if (totalParsed.length === 0) {
+    if (result.parsedAntennas.length === 0) {
       onShowToast?.('Seçilen dosyada geçerli ANTEX (.atx) anten kaydı bulunamadı.');
       return;
     }
 
-    const res = saveMultipleCustomAntennas(totalParsed);
     setCatalogVersion((v) => v + 1);
+    onAfterAtxImport?.(result);
     onShowToast?.(
-      `ATX içe aktarma tamamlandı: ${res.added} yeni anten eklendi, ${res.updated} anten güncellendi.`
+      `ATX içe aktarma tamamlandı: ${result.catalogStats.added} yeni anten eklendi, ${result.catalogStats.updated} anten güncellendi.`
     );
   };
 
   const previewModel20 = formatAntexModel20(formState.modelCode, formState.radome);
 
+  if (!isOpen) return null;
+
   return (
     <>
-      {/* Home Trigger Button Only */}
-      <div className="flex justify-start">
-        <button
-          type="button"
-          onClick={() => {
-            setConfirmDeleteKey(null);
-            setIsCatalogModalOpen(true);
-          }}
-          className="px-4 py-2.5 bg-white hover:bg-slate-50 border border-slate-300 hover:border-sky-500 text-slate-800 rounded-xl shadow-xs transition cursor-pointer inline-flex items-center gap-2.5 text-xs font-bold"
-        >
-          <Sliders className="w-4 h-4 text-sky-600 shrink-0" />
-          <span>ATX Anten Kataloğu</span>
-          <span className="text-slate-400 font-normal" aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums text-slate-500 font-semibold">
-            {allAntennas.length} Model
-          </span>
-          <ArrowRight className="w-3.5 h-3.5 text-slate-400 ml-0.5" />
-        </button>
-      </div>
-
       {/* Main ATX Antenna Catalog Modal */}
-      {isCatalogModalOpen && (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4"
+        onClick={onClose}
+      >
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4"
-          onClick={() => setIsCatalogModalOpen(false)}
+          className="bg-white rounded-2xl shadow-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in duration-150"
+          onClick={(e) => e.stopPropagation()}
         >
-          <div
-            className="bg-white rounded-2xl shadow-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Hidden ATX file input */}
-            <input
-              ref={atxInputRef}
-              type="file"
-              accept=".atx,.txt,.ATX,.TXT"
-              multiple
-              onChange={handleAtxFileUpload}
-              className="hidden"
-            />
+          {/* Hidden ATX file input */}
+          <input
+            ref={atxInputRef}
+            type="file"
+            accept=".atx,.txt,.atx.gz,.ATX,.TXT"
+            multiple
+            onChange={handleAtxFileUpload}
+            className="hidden"
+          />
 
-            {/* Modal Header */}
-            <div className="shrink-0 p-4 sm:p-5 border-b border-slate-200 bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <Sliders className="w-4 h-4 text-sky-400 shrink-0" />
-                  <h3 className="font-bold text-sm sm:text-base truncate">
-                    ATX Anten Kalibrasyon Kataloğu
-                  </h3>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 mt-1">
-                  <span>IGS / NOAA ANTEX 1.4 faz merkezi (PCO / PCV) ve geometri veritabanı</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums text-slate-200">
-                    {allAntennas.length} Model
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums text-slate-200">
-                    {customKeySet.size} Özel / Düzenlenen
-                  </span>
-                </div>
+          {/* Modal Header */}
+          <div className="shrink-0 p-4 sm:p-5 border-b border-slate-200 bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Sliders className="w-4 h-4 text-sky-400 shrink-0" />
+                <h3 className="font-bold text-sm sm:text-base truncate">
+                  ATX Anten Kalibrasyon Kataloğu
+                </h3>
               </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 mt-1">
+                <span>
+                  {assignTargetStation
+                    ? `Seçilen Nokta: ${assignTargetStation.name} · Resmi NOAA / IGS & Özel ATX Parametreleri`
+                    : 'IGS / NOAA ANTEX 1.4 faz merkezi (PCO / PCV) ve geometri veritabanı'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums text-slate-200">
+                  {allAntennas.length} Model
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums text-slate-200">
+                  {customKeySet.size} Özel / Düzenlenen
+                </span>
+              </div>
+            </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {hiddenBuiltinCount > 0 && (
@@ -373,7 +378,7 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
                 <button
                   type="button"
                   aria-label="Kapat"
-                  onClick={() => setIsCatalogModalOpen(false)}
+                  onClick={onClose}
                   className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 cursor-pointer"
                 >
                   <X className="w-5 h-5" />
@@ -483,12 +488,19 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
                       const normKey = ant.model.trim().toUpperCase();
                       const isCustom = customKeySet.has(normKey);
                       const isDeleting = confirmDeleteKey === normKey;
+                      const isAssignedToStation =
+                        !!assignTargetStation?.antenna?.model &&
+                        assignTargetStation.antenna.model.trim().toUpperCase() === normKey;
 
                       return (
                         <tr
                           key={ant.model}
                           className={`hover:bg-slate-50/80 transition ${
-                            isDeleting ? 'bg-rose-50/70' : ''
+                            isDeleting
+                              ? 'bg-rose-50/70'
+                              : isAssignedToStation
+                              ? 'bg-sky-50/80'
+                              : ''
                           }`}
                         >
                           <td className="py-2.5 px-3">
@@ -550,6 +562,25 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
                               </div>
                             ) : (
                               <div className="inline-flex items-center gap-1">
+                                {assignTargetStation && onSelectAntennaForStation && (
+                                  isAssignedToStation ? (
+                                    <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 font-bold text-[11px] rounded-lg inline-flex items-center gap-1 border border-emerald-300 mr-1">
+                                      <Check className="w-3 h-3" />
+                                      <span>Mevcut</span>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onSelectAntennaForStation(ant);
+                                        onClose();
+                                      }}
+                                      className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white font-bold text-[11px] rounded-lg shadow-2xs cursor-pointer transition mr-1"
+                                    >
+                                      Noktaya Ata
+                                    </button>
+                                  )
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => handleOpenEditModal(ant)}
@@ -584,7 +615,7 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
               </span>
               <button
                 type="button"
-                onClick={() => setIsCatalogModalOpen(false)}
+                onClick={onClose}
                 className="px-4 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
               >
                 Kapat
@@ -592,7 +623,6 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
             </div>
           </div>
         </div>
-      )}
 
       {/* Add / Edit Antenna Modal */}
       {isFormModalOpen && (
@@ -863,6 +893,39 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
           </div>
         </div>
       )}
+    </>
+  );
+};
+
+export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps> = ({
+  onShowToast,
+}) => {
+  const [isCatalogModalOpen, setIsCatalogModalOpen] = useState(false);
+  const modelCount = getAllKnownAntennas().length;
+
+  return (
+    <>
+      <div className="flex justify-start">
+        <button
+          type="button"
+          onClick={() => setIsCatalogModalOpen(true)}
+          className="px-4 py-2.5 bg-white hover:bg-slate-50 border border-slate-300 hover:border-sky-500 text-slate-800 rounded-xl shadow-xs transition cursor-pointer inline-flex items-center gap-2.5 text-xs font-bold"
+        >
+          <Sliders className="w-4 h-4 text-sky-600 shrink-0" />
+          <span>ATX Anten Kataloğu</span>
+          <span className="text-slate-400 font-normal" aria-hidden="true">·</span>
+          <span className="font-mono tabular-nums text-slate-500 font-semibold">
+            {modelCount} Model
+          </span>
+          <ArrowRight className="w-3.5 h-3.5 text-slate-400 ml-0.5" />
+        </button>
+      </div>
+
+      <AntennaCatalogModal
+        isOpen={isCatalogModalOpen}
+        onClose={() => setIsCatalogModalOpen(false)}
+        onShowToast={onShowToast}
+      />
     </>
   );
 };

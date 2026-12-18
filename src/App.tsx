@@ -19,8 +19,6 @@ import {
   DEFAULT_CONFIG,
   calculateLoopClosures,
   perform3DNetworkAdjustment,
-  calculateCorrectedAntennaHeight,
-  calculateAntennaPhaseCenterHeight,
 } from './utils/geodesy';
 import { batchProcessNetworkBaselinesAsync } from './utils/rtklibEngine';
 import { WorkerProgressMessage } from './workers/gnssBaselineWorker';
@@ -35,7 +33,6 @@ import {
 import {
   saveRinexFileToOpfs,
   loadRinexFileFromOpfs,
-  saveAtxFileToOpfs,
   loadAtxFileFromOpfs,
   loadSp3FileFromOpfs,
   listRinexFilesInOpfs,
@@ -45,24 +42,22 @@ import {
 import {
   getUncalibratedStations,
   getUnconfirmedHeightTypeStations,
+  importAtxFilesToCatalogAndStations,
   parseAntexContent,
   saveMultipleCustomAntennas,
-  findAntennaInCatalog,
 } from './utils/antennaCatalogManager';
 import {
   getBlockedDurationStations,
 } from './utils/gnssQcGates';
 import { ImportArchiveResult } from './utils/projectArchiveManager';
 
-import { JobConfigTab } from './components/JobConfigTab';
 import { StationsAntennaTab } from './components/StationsAntennaTab';
 import { BaselinesTab } from './components/BaselinesTab';
 import { LoopClosureTab } from './components/LoopClosureTab';
 import { AdjustmentTab } from './components/AdjustmentTab';
 import { ReportExportTab } from './components/ReportExportTab';
 import { HomeTab } from './components/HomeTab';
-import { PWAInstallButton } from './components/PWAInstallButton';
-import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PwaControls';
 import {
   SavedProject,
   ProjectNavFileRef,
@@ -78,17 +73,13 @@ import {
 
 import {
   Home,
-  Settings,
   Radio,
-  Activity,
   Share2,
   RotateCcw,
-  BarChart3,
   Sliders,
   FileText,
   CheckCircle2,
   Save,
-  FolderOpen,
   ChevronLeft,
   ChevronRight,
   AlertTriangle,
@@ -527,96 +518,39 @@ export default function App() {
   };
 
   const handleGlobalAtxUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length === 0) return;
 
     try {
-      let text = '';
-      const isGz = file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip');
-      if (isGz) {
-        const ds = new DecompressionStream('gzip');
-        const stream = file.stream().pipeThrough(ds);
-        text = await new Response(stream).text();
-      } else {
-        text = await file.text();
+      const result = await importAtxFilesToCatalogAndStations(files, stations, {
+        recalibrateAllMatching: true,
+      });
+
+      if (result.parsedAntennas.length === 0) {
+        showToast('Geçerli bir ANTEX anten kalibrasyonu bulunamadı.');
+        return;
       }
 
-      if (text) {
-        const parsed = parseAntexContent(text);
-        if (parsed.length === 0) {
-          showToast('Geçerli bir ANTEX anten kalibrasyonu bulunamadı.');
-          return;
-        }
-
-        const atxName = isGz ? file.name.replace(/\.gz$/i, '') : file.name;
-        const atxFile = isGz
-          ? new File([text], atxName, { type: 'text/plain', lastModified: file.lastModified })
-          : file;
-        await saveAtxFileToOpfs(atxFile).catch(() => {});
-        setUploadedAtxFiles((prev) => Array.from(new Set([...prev, atxName])));
-
-        saveMultipleCustomAntennas(parsed);
-
-        // Update current stations with new calibrations
-        const updatedStations = { ...stations };
-        let count = 0;
-        for (const id in updatedStations) {
-          const st = updatedStations[id];
-          const match = findAntennaInCatalog(st.antenna?.model || st.antenna?.rawRinexModel || st.name);
-          if (match) {
-            const cal = match.calibration;
-            const isSlant = st.antenna?.heightType === 'slant';
-            const effectiveOffset = isSlant ? (cal.verticalOffset || 0) : 0;
-            const corrected = calculateCorrectedAntennaHeight(
-              st.antenna?.heightType || 'vertical',
-              st.antenna?.measuredHeight || 0,
-              cal.radius,
-              effectiveOffset
-            );
-            const apcCalc = calculateAntennaPhaseCenterHeight(
-              st.antenna?.heightType || 'vertical',
-              st.antenna?.measuredHeight || 0,
-              cal.radius,
-              effectiveOffset,
-              cal.pcoL1?.u ?? 0,
-              cal.pcoL2?.u ?? 0,
-              'L3'
-            );
-            const baseGroundH = st.groundH ?? st.h;
-
-            updatedStations[id] = {
-              ...st,
-              groundH: baseGroundH,
-              arpH: Number((baseGroundH + apcCalc.hArp).toFixed(4)),
-              apcH: Number((baseGroundH + apcCalc.hApcL3).toFixed(4)),
-              antenna: {
-                ...st.antenna,
-                model: cal.model,
-                radius: cal.radius,
-                verticalOffset: effectiveOffset,
-                correctedHeight: corrected,
-                pcoL1: cal.pcoL1,
-                pcoL2: cal.pcoL2,
-                pcvZenith: cal.pcvZenith,
-                ...(cal.pcvL2Zenith ? { pcvL2Zenith: cal.pcvL2Zenith } : {}),
-                isCalibrated: true,
-                calibrationSource: match.source,
-              },
-            };
-            count++;
-          }
-        }
-
-        if (count > 0) {
-          setStations(updatedStations);
-        }
-        showToast(`${parsed.length} anten kalibrasyonu kataloga kalıcı olarak kaydedildi. ${count > 0 ? `${count} istasyon kalibre edildi!` : ''}`);
+      if (result.savedAtxNames.length > 0) {
+        setUploadedAtxFiles((prev) => Array.from(new Set([...prev, ...result.savedAtxNames])));
       }
+
+      if (Object.keys(result.updatedStations).length > 0) {
+        setStations((prev) => ({ ...prev, ...result.updatedStations }));
+      }
+
+      showToast(
+        `${result.parsedAntennas.length} anten kalibrasyonu kataloga kalıcı olarak kaydedildi.${
+          result.updatedStationNames.length > 0
+            ? ` ${result.updatedStationNames.length} istasyon kalibre edildi!`
+            : ''
+        }`
+      );
     } catch (err: any) {
       console.error('ATX okuma hatası:', err);
       showToast(`ATX yüklenirken hata: ${err?.message || err}`);
     }
-    e.target.value = '';
   };
 
   // Project Management Handlers
@@ -988,9 +922,6 @@ export default function App() {
 
   return (
     <div className="bg-slate-50 text-slate-800 font-sans min-h-screen flex flex-col antialiased">
-      {/* Offline Connectivity Indicator */}
-      <OfflineIndicator />
-
       {/* Top Header */}
       <header className="bg-slate-900 text-white shadow-md border-b border-slate-800 no-print sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3">

@@ -11,24 +11,12 @@
  * - Bottom Axis: Ticks with formatted timestamps (DD.MM.YYYY HH:mm:ss) and Local Time (GMT+3:00).
  */
 
-import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { Station, GnssConstellation, SatelliteTrack, RinexOccupation } from '../types/gnss';
+import React, { useState, useMemo } from 'react';
+import { Station, SatelliteTrack } from '../types/gnss';
 import {
   Satellite,
   Clock,
-  Layers,
-  ChevronDown,
-  ChevronRight,
-  Maximize2,
-  ZoomIn,
-  ZoomOut,
-  RotateCcw,
-  Sliders,
-  Filter,
-  Calendar,
-  CheckCircle2,
   Table,
-  Info,
 } from 'lucide-react';
 
 interface Props {
