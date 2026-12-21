@@ -125,7 +125,7 @@ export function extractAntexTypesFromText(text: string): Set<string> {
   return set;
 }
 
-async function readPlainAtxText(file: File): Promise<{ text: string; wasGzipped: boolean }> {
+export async function readPlainAtxText(file: File): Promise<{ text: string; wasGzipped: boolean }> {
   const buf = new Uint8Array(await file.arrayBuffer());
   if (buf.byteLength >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
     if (typeof DecompressionStream === 'undefined') {
@@ -136,6 +136,23 @@ async function readPlainAtxText(file: File): Promise<{ text: string; wasGzipped:
     return { text: latin1Decoder.decode(plainBuf), wasGzipped: true };
   }
   return { text: latin1Decoder.decode(buf), wasGzipped: false };
+}
+
+/**
+ * ANTEX metninde uydu anten kalibrasyon bloğu (G01, E01, R01, C01, J01 vb. PRN) bulunup bulunmadığını kontrol eder.
+ */
+export function hasSatelliteAntexEntries(text: string): boolean {
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.length >= 76 && line.slice(60).trim() === 'TYPE / SERIAL NO') {
+      const satField = line.slice(20, 40).trim();
+      if (/^[GRECJ]\d{2}\b/.test(satField)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function hasShortTypeSerialLine(text: string): boolean {
@@ -156,7 +173,7 @@ function padAntexLabelLine(line: string): string {
   return line;
 }
 
-function isIgsOfficialAtxName(name: string): number {
+export function isIgsOfficialAtxName(name: string): number {
   return /(^|[_\-.\\/])igs(20|14|08|05|_|\.)/i.test(name) ? 1 : 0;
 }
 

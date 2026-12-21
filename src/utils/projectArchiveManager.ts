@@ -39,7 +39,14 @@ import {
   parseAntexContent,
   saveMultipleCustomAntennas,
 } from './antennaCatalogManager';
-import { isInternalMergedAtxName } from './antexMerger';
+import {
+  extractAntexTypesFromText,
+  hasSatelliteAntexEntries,
+  isInternalMergedAtxName,
+  isIgsOfficialAtxName,
+  readPlainAtxText,
+  toFixedAntexType20,
+} from './antexMerger';
 import {
   BroadcastEphemeris,
   IonoParameters,
@@ -268,7 +275,143 @@ export async function exportSecureProjectZipArchive(
     message: 'Proje istasyonları, RINEX (.o/.g/.n), SP3 ve ATX verileri taranıyor...',
   });
 
-  // 1. Prepare signed project JSON payload
+  const stations = project.data?.stations || {};
+  const archiveFileEntries = new Map<string, Uint8Array>();
+
+  // 1. Collect project-used ANTEX (.atx) files BEFORE signing proje_verileri.json so
+  //    uploadedAtxFiles inside the archive matches the exact files saved under antex/
+  const requiredAntennaTypes = new Set<string>();
+  for (const st of Object.values(stations)) {
+    const rawAnt =
+      st.antenna?.rawRinexModel && st.antenna.rawRinexModel.trim()
+        ? st.antenna.rawRinexModel
+        : st.antenna?.model || '';
+    const norm20 = toFixedAntexType20(rawAnt);
+    if (norm20) requiredAntennaTypes.add(norm20);
+  }
+
+  const projectAtxPreference = new Set<string>(
+    (project.data?.uploadedAtxFiles || []).filter((n) => n && !isInternalMergedAtxName(n))
+  );
+  const candidateAtxNames = new Set<string>(projectAtxPreference);
+  try {
+    const allStoredAtx = await listAtxFilesInOpfs();
+    allStoredAtx
+      .filter((n) => n && !isInternalMergedAtxName(n))
+      .forEach((n) => candidateAtxNames.add(n));
+  } catch {
+    // Ignore
+  }
+
+  interface AtxCandidate {
+    file: File;
+    bytes: Uint8Array;
+    text: string;
+    types: Set<string>;
+    isIgs: number;
+    hasSat: boolean;
+    inProjectList: number;
+  }
+
+  const atxCandidates: AtxCandidate[] = [];
+  for (const atxName of candidateAtxNames) {
+    try {
+      const atxFile = await loadAtxFileFromOpfs(atxName);
+      if (!atxFile || atxFile.size === 0) continue;
+      const buf = await atxFile.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const { text } = await readPlainAtxText(atxFile);
+      atxCandidates.push({
+        file: atxFile,
+        bytes,
+        text,
+        types: extractAntexTypesFromText(text),
+        isIgs: isIgsOfficialAtxName(atxFile.name),
+        hasSat: hasSatelliteAntexEntries(text),
+        inProjectList: projectAtxPreference.has(atxFile.name) ? 1 : 0,
+      });
+    } catch (err) {
+      console.warn(`Could not inspect ATX file ${atxName} from OPFS:`, err);
+    }
+  }
+
+  // Greedy minimum set cover: pick the fewest ATX files covering all project station antennas
+  const selectedAtxCandidates: AtxCandidate[] = [];
+  const selectedAtxNamesSet = new Set<string>();
+  const uncoveredTypes = new Set<string>(requiredAntennaTypes);
+
+  while (uncoveredTypes.size > 0) {
+    let best: AtxCandidate | null = null;
+    let bestGain = 0;
+    for (const cand of atxCandidates) {
+      if (selectedAtxNamesSet.has(cand.file.name)) continue;
+      let gain = 0;
+      uncoveredTypes.forEach((t) => {
+        if (cand.types.has(t)) gain++;
+      });
+      if (gain === 0) continue;
+      if (!best) {
+        best = cand;
+        bestGain = gain;
+        continue;
+      }
+      if (gain !== bestGain) {
+        if (gain > bestGain) {
+          best = cand;
+          bestGain = gain;
+        }
+        continue;
+      }
+      if (cand.isIgs !== best.isIgs) {
+        if (cand.isIgs > best.isIgs) {
+          best = cand;
+          bestGain = gain;
+        }
+        continue;
+      }
+      if (cand.hasSat !== best.hasSat) {
+        if (cand.hasSat && !best.hasSat) {
+          best = cand;
+          bestGain = gain;
+        }
+        continue;
+      }
+      if (cand.inProjectList !== best.inProjectList) {
+        if (cand.inProjectList > best.inProjectList) {
+          best = cand;
+          bestGain = gain;
+        }
+        continue;
+      }
+      if (cand.file.size < best.file.size) {
+        best = cand;
+        bestGain = gain;
+      }
+    }
+    if (!best) break;
+    selectedAtxCandidates.push(best);
+    selectedAtxNamesSet.add(best.file.name);
+    uncoveredTypes.forEach((t) => {
+      if (best!.types.has(t)) uncoveredTypes.delete(t);
+    });
+  }
+
+  // If the project uses SP3 precise orbits and none of the selected files includes satellite PCO/PCV,
+  // include one official IGS (or satellite-bearing) ATX file so SP3 restoration remains complete.
+  const hasProjectSp3 = !!project.data?.loadedSp3File?.fileName;
+  if (hasProjectSp3 && !selectedAtxCandidates.some((c) => c.hasSat)) {
+    const satCandidate = atxCandidates
+      .filter((c) => c.hasSat && !selectedAtxNamesSet.has(c.file.name))
+      .sort((a, b) => b.isIgs - a.isIgs || b.inProjectList - a.inProjectList || b.file.size - a.file.size)[0];
+    if (satCandidate) {
+      selectedAtxCandidates.push(satCandidate);
+      selectedAtxNamesSet.add(satCandidate.file.name);
+    }
+  }
+
+  const selectedAtxNames = selectedAtxCandidates.map((c) => c.file.name);
+
+  // 2. Prepare signed project JSON payload
   const exportPayload = {
     app: 'BSR Maps - Nirengi Hesabı',
     version: '1.1',
@@ -291,7 +434,7 @@ export async function exportSecureProjectZipArchive(
       adjustmentResult: project.data?.adjustmentResult || project.data?.unconstrainedResult,
       navFiles: project.data?.navFiles,
       loadedSp3File: project.data?.loadedSp3File,
-      uploadedAtxFiles: project.data?.uploadedAtxFiles,
+      uploadedAtxFiles: selectedAtxNames,
     },
   };
   const signedPayload = signBackupData(exportPayload);
@@ -303,8 +446,6 @@ export async function exportSecureProjectZipArchive(
   const summaryBytes = new TextEncoder().encode(summaryText);
 
   // 3. Collect all raw RINEX files from OPFS and classify into rinex/rover/ and rinex/base/
-  const stations = project.data?.stations || {};
-  const archiveFileEntries = new Map<string, Uint8Array>();
 
   interface QueuedRinexFile {
     fileName: string;
@@ -444,43 +585,24 @@ export async function exportSecureProjectZipArchive(
     }
   }
 
-  // 5. Back up all raw ANTEX (.ATX) files separately under antex/ (excluding internal merged cache)
+  // 5. Back up ONLY the ANTEX (.ATX) files actually used by this project's stations (each separately)
   let atxFileCount = 0;
   let atxAntennaCount = 0;
   try {
     const rawAtxTexts: string[] = [];
-    const atxNamesToBackup = new Set<string>(
-      (project.data?.uploadedAtxFiles || []).filter((n) => n && !isInternalMergedAtxName(n))
-    );
-    try {
-      const allStoredAtx = await listAtxFilesInOpfs();
-      allStoredAtx
-        .filter((n) => n && !isInternalMergedAtxName(n))
-        .forEach((n) => atxNamesToBackup.add(n));
-    } catch {
-      // Ignore
+    for (const cand of selectedAtxCandidates) {
+      onProgress?.({
+        percent: 41,
+        stage: 'SCANNING',
+        currentFile: cand.file.name,
+        message: `Projede kullanılan ANTEX dosyası ekleniyor: ${cand.file.name}`,
+      });
+      archiveFileEntries.set(`antex/${cand.file.name}`, cand.bytes);
+      atxFileCount++;
+      rawAtxTexts.push(cand.text);
     }
 
-    for (const atxName of atxNamesToBackup) {
-      try {
-        const atxFile = await loadAtxFileFromOpfs(atxName);
-        if (!atxFile) continue;
-        onProgress?.({
-          percent: 41,
-          stage: 'SCANNING',
-          currentFile: atxFile.name,
-          message: `ANTEX anten dosyası ekleniyor: ${atxFile.name}`,
-        });
-        const buf = await atxFile.arrayBuffer();
-        archiveFileEntries.set(`antex/${atxFile.name}`, new Uint8Array(buf));
-        atxFileCount++;
-        rawAtxTexts.push(new TextDecoder('latin1').decode(buf));
-      } catch (err) {
-        console.warn(`Could not load ATX file ${atxName} from OPFS:`, err);
-      }
-    }
-
-    // Ham .atx dosyası yoksa (eski proje yedeği vb.) katalogdan sentetik proje_antenleri.atx üret
+    // Ham eşleşen .atx dosyası yoksa (eski proje yedeği vb.) katalogdan sentetik proje_antenleri.atx üret
     const antexBundle = buildProjectAntexContent(stations, rawAtxTexts);
     atxAntennaCount = antexBundle.antennaCount;
     if (atxFileCount === 0 && antexBundle.antennaCount > 0 && antexBundle.content) {
