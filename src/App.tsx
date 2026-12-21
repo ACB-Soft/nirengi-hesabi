@@ -909,6 +909,12 @@ export default function App() {
       } else {
         setSp3Orbit(null);
       }
+
+      if (result.restoredAtxFiles && result.restoredAtxFiles.length > 0) {
+        setUploadedAtxFiles(
+          Array.from(new Set([...(newProj.data?.uploadedAtxFiles || []), ...result.restoredAtxFiles]))
+        );
+      }
     } catch (err) {
       console.error('Archive restore error:', err);
       showToast('Proje arşivi açılırken hata oluştu.');

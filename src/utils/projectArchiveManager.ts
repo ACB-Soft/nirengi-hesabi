@@ -39,6 +39,7 @@ import {
   parseAntexContent,
   saveMultipleCustomAntennas,
 } from './antennaCatalogManager';
+import { isInternalMergedAtxName } from './antexMerger';
 import {
   BroadcastEphemeris,
   IonoParameters,
@@ -71,6 +72,7 @@ export interface ImportArchiveResult {
   restoredIonoParams?: IonoParameters;
   restoredNavFileRefs?: ProjectNavFileRef[];
   restoredAtxCount?: number;
+  restoredAtxFiles?: string[];
   integrity: ArchiveVerificationResult;
 }
 
@@ -203,6 +205,7 @@ function generateReadmeText(
     baseRinex: number;
     sharedNav: number;
     sp3Count: number;
+    atxFileCount: number;
     atxAntennaCount: number;
   }
 ): string {
@@ -219,7 +222,8 @@ Rover RINEX (.o/.g/.n): ${counts.roverRinex} adet
 Base RINEX (.o/.g/.n) : ${counts.baseRinex} adet
 Paylaşılan NAV      : ${counts.sharedNav} adet
 IGS Hassas Yörünge  : ${counts.sp3Count} adet (.SP3)
-ANTEX Anten Modeli  : ${counts.atxAntennaCount} adet (.ATX)
+ANTEX Dosyası       : ${counts.atxFileCount} adet (.ATX, ayrı ayrı yedeklendi)
+ANTEX Anten Modeli  : ${counts.atxAntennaCount} adet
 
 KLASÖR YAPISI:
 --------------
@@ -227,7 +231,7 @@ KLASÖR YAPISI:
 • rinex/base/               -> Base (TUSAGA/CORS sabit) noktalarına ait .o, .g, .n RINEX dosyaları
 • rinex/nav/                -> (Varsa) tüm ağ için ortak yüklenmiş genel navigasyon dosyaları
 • sp3/                      -> IGS Hassas Yörünge Elemanları (.SP3) dosyası
-• antex/                    -> Projede yer alan RINEX istasyonlarına ait IGS ANTEX 1.4 (.atx) anten kalibrasyonları
+• antex/                    -> Projede kullanılan tüm ham ANTEX (.atx) anten kalibrasyon dosyaları (her biri ayrı ayrı, orijinal adıyla)
 • proje_verileri.json       -> İmzalı proje ayarları, istasyonlar, bazlar ve dengeleme sonuçları
 • dengeleme_ozeti.txt       -> Okunabilir 3B ağ dengeleme hesap özeti
 • archive_manifest.json     -> Tüm dosyaların SHA-256 ve HMAC-SHA256 güvenlik manifestosu
@@ -440,27 +444,46 @@ export async function exportSecureProjectZipArchive(
     }
   }
 
-  // 5. Collect / synthesize ANTEX (.ATX) antenna calibration data for all RINEX stations in the project
+  // 5. Back up all raw ANTEX (.ATX) files separately under antex/ (excluding internal merged cache)
+  let atxFileCount = 0;
   let atxAntennaCount = 0;
   try {
     const rawAtxTexts: string[] = [];
-    const atxNamesToInspect = new Set<string>(project.data?.uploadedAtxFiles || []);
+    const atxNamesToBackup = new Set<string>(
+      (project.data?.uploadedAtxFiles || []).filter((n) => n && !isInternalMergedAtxName(n))
+    );
     try {
       const allStoredAtx = await listAtxFilesInOpfs();
-      allStoredAtx.forEach((n) => atxNamesToInspect.add(n));
+      allStoredAtx
+        .filter((n) => n && !isInternalMergedAtxName(n))
+        .forEach((n) => atxNamesToBackup.add(n));
     } catch {
       // Ignore
     }
 
-    for (const atxName of atxNamesToInspect) {
-      const atxFile = await loadAtxFileFromOpfs(atxName);
-      if (atxFile) {
-        rawAtxTexts.push(await atxFile.text());
+    for (const atxName of atxNamesToBackup) {
+      try {
+        const atxFile = await loadAtxFileFromOpfs(atxName);
+        if (!atxFile) continue;
+        onProgress?.({
+          percent: 41,
+          stage: 'SCANNING',
+          currentFile: atxFile.name,
+          message: `ANTEX anten dosyası ekleniyor: ${atxFile.name}`,
+        });
+        const buf = await atxFile.arrayBuffer();
+        archiveFileEntries.set(`antex/${atxFile.name}`, new Uint8Array(buf));
+        atxFileCount++;
+        rawAtxTexts.push(new TextDecoder('latin1').decode(buf));
+      } catch (err) {
+        console.warn(`Could not load ATX file ${atxName} from OPFS:`, err);
       }
     }
 
+    // Ham .atx dosyası yoksa (eski proje yedeği vb.) katalogdan sentetik proje_antenleri.atx üret
     const antexBundle = buildProjectAntexContent(stations, rawAtxTexts);
-    if (antexBundle.antennaCount > 0 && antexBundle.content) {
+    atxAntennaCount = antexBundle.antennaCount;
+    if (atxFileCount === 0 && antexBundle.antennaCount > 0 && antexBundle.content) {
       onProgress?.({
         percent: 42,
         stage: 'SCANNING',
@@ -468,10 +491,10 @@ export async function exportSecureProjectZipArchive(
         message: `Proje anten kalibrasyonları (.ATX) hazırlanıyor (${antexBundle.antennaCount} model)...`,
       });
       archiveFileEntries.set('antex/proje_antenleri.atx', new TextEncoder().encode(antexBundle.content));
-      atxAntennaCount = antexBundle.antennaCount;
+      atxFileCount = 1;
     }
   } catch (err) {
-    console.warn('Could not build project ANTEX archive file:', err);
+    console.warn('Could not build project ANTEX archive files:', err);
   }
 
   const readmeText = generateReadmeText(project, {
@@ -479,6 +502,7 @@ export async function exportSecureProjectZipArchive(
     baseRinex: baseRinexCount,
     sharedNav: sharedNavCount,
     sp3Count,
+    atxFileCount,
     atxAntennaCount,
   });
   const readmeBytes = new TextEncoder().encode(readmeText);
@@ -733,6 +757,7 @@ export async function importSecureProjectZipArchive(
   let restoredIonoParams: IonoParameters | undefined;
   let restoredSp3Data: Sp3OrbitData | null = null;
   let restoredAtxCount = 0;
+  const restoredAtxFiles: string[] = [];
 
   const filesToExtract: Array<{
     kind: 'rinex' | 'sp3' | 'antex';
@@ -756,7 +781,9 @@ export async function importSecureProjectZipArchive(
       if (fileName) filesToExtract.push({ kind: 'sp3', name: fileName, bytes });
     } else if (path.startsWith('antex/')) {
       const fileName = path.split('/').pop() || '';
-      if (fileName) filesToExtract.push({ kind: 'antex', name: fileName, bytes });
+      if (fileName && !isInternalMergedAtxName(fileName)) {
+        filesToExtract.push({ kind: 'antex', name: fileName, bytes });
+      }
     }
   });
 
@@ -806,8 +833,9 @@ export async function importSecureProjectZipArchive(
       }
     } else if (item.kind === 'antex') {
       await saveAtxFileToOpfs(file);
+      restoredAtxFiles.push(item.name);
       try {
-        const atxText = new TextDecoder().decode(item.bytes);
+        const atxText = new TextDecoder('latin1').decode(item.bytes);
         const parsedAnts = parseAntexContent(atxText);
         if (parsedAnts.length > 0) {
           saveMultipleCustomAntennas(parsedAnts);
@@ -822,7 +850,7 @@ export async function importSecureProjectZipArchive(
   onProgress?.({
     percent: 100,
     stage: 'COMPLETED',
-    message: `Arşiv başarıyla doğrulandı ve açıldı! (${restoredRinexFiles.length} RINEX${restoredSp3Data ? ', 1 SP3' : ''}${restoredAtxCount > 0 ? `, ${restoredAtxCount} ATX` : ''} kurtarıldı)`,
+    message: `Arşiv başarıyla doğrulandı ve açıldı! (${restoredRinexFiles.length} RINEX${restoredSp3Data ? ', 1 SP3' : ''}${restoredAtxFiles.length > 0 ? `, ${restoredAtxFiles.length} ATX dosyası` : ''} kurtarıldı)`,
   });
 
   const restoredData = parsedProject.data || {};
@@ -831,6 +859,14 @@ export async function importSecureProjectZipArchive(
   }
   if (restoredSp3Data && !restoredData.loadedSp3File) {
     restoredData.loadedSp3File = restoredSp3Data.summary;
+  }
+  if (restoredAtxFiles.length > 0) {
+    restoredData.uploadedAtxFiles = Array.from(
+      new Set([
+        ...((restoredData.uploadedAtxFiles || []).filter((n: string) => n && !isInternalMergedAtxName(n))),
+        ...restoredAtxFiles,
+      ])
+    );
   }
 
   const projectObj: SavedProject = {
@@ -854,6 +890,7 @@ export async function importSecureProjectZipArchive(
     restoredIonoParams,
     restoredNavFileRefs,
     restoredAtxCount,
+    restoredAtxFiles,
     integrity: verification,
   };
 }
