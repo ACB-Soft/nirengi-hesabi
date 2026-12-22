@@ -64,7 +64,7 @@ import { LoopClosureTab } from './components/LoopClosureTab';
 import { AdjustmentTab } from './components/AdjustmentTab';
 import { ReportExportTab } from './components/ReportExportTab';
 import { HomeTab } from './components/HomeTab';
-import { PWAInstallButton, OfflineIndicator } from './components/PwaControls';
+import { PWAInstallButton } from './components/PwaControls';
 import {
   SavedProject,
   ProjectNavFileRef,
@@ -970,9 +970,6 @@ export default function App() {
 
   return (
     <div className="bg-slate-50 text-slate-800 font-sans min-h-screen flex flex-col antialiased">
-      {/* Offline Connectivity Indicator */}
-      <OfflineIndicator />
-
       {/* Top Header */}
       <header className="bg-slate-900 text-white shadow-md border-b border-slate-800 no-print sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3">
@@ -1005,14 +1002,6 @@ export default function App() {
 
             {/* Header Right Actions */}
             <div className="flex items-center gap-2">
-              <button
-                onClick={() => setIsAboutModalOpen(true)}
-                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold flex items-center gap-1.5 border border-slate-700 transition cursor-pointer"
-                title="Hakkında ve Lisanslar"
-              >
-                <Info className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Hakkında &amp; Lisanslar</span>
-              </button>
               <button
                 onClick={handleSaveCurrentProject}
                 className="px-3 py-1.5 bg-sky-700/80 hover:bg-sky-600 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 border border-sky-500/30 transition cursor-pointer shadow-xs active:scale-95"
@@ -1158,6 +1147,7 @@ export default function App() {
             onRenameProject={handleRenameProject}
             onNavigateTab={(tab) => setActiveTab(tab as TabKey)}
             onShowToast={showToast}
+            onOpenAbout={() => setIsAboutModalOpen(true)}
           />
         )}
 
@@ -1374,13 +1364,6 @@ export default function App() {
             </span>
             <span className="text-slate-500 text-[11px]">v1.0.0</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setIsAboutModalOpen(true)}
-            className="text-xs text-slate-400 hover:text-white underline cursor-pointer"
-          >
-            Hakkında &amp; Lisanslar (RTKLIB BSD-2)
-          </button>
         </div>
       </footer>
     </div>

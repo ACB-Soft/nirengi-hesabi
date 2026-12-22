@@ -29,6 +29,7 @@ import {
   Archive,
   Loader2,
   Lock,
+  Info,
 } from 'lucide-react';
 
 interface HomeTabProps {
@@ -47,6 +48,7 @@ interface HomeTabProps {
   onRenameProject: (id: string, newName: string) => void;
   onNavigateTab?: (tab: string) => void;
   onShowToast?: (msg: string) => void;
+  onOpenAbout?: () => void;
 }
 
 export const HomeTab: React.FC<HomeTabProps> = ({
@@ -61,6 +63,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   onRenameProject,
   onNavigateTab,
   onShowToast,
+  onOpenAbout,
 }) => {
   const [isLoadModalOpen, setIsLoadModalOpen] = useState(false);
   const zipFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -353,8 +356,20 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         </div>
       </div>
 
-      {/* ATX Anten Kalibrasyon Kataloğu Butonu */}
-      <HomeAntennaCatalogSection onShowToast={onShowToast} />
+      {/* ATX Anten Kalibrasyon Kataloğu & Hakkında/Lisanslar Butonları */}
+      <div className="flex flex-wrap items-center gap-3">
+        <HomeAntennaCatalogSection onShowToast={onShowToast} />
+        {onOpenAbout && (
+          <button
+            type="button"
+            onClick={onOpenAbout}
+            className="px-4 py-2.5 bg-white hover:bg-slate-50 border border-slate-300 hover:border-sky-500 text-slate-800 rounded-xl shadow-xs transition cursor-pointer inline-flex items-center gap-2.5 text-xs font-bold"
+          >
+            <Info className="w-4 h-4 text-sky-600 shrink-0" />
+            <span>Hakkında ve Lisanslar</span>
+          </button>
+        )}
+      </div>
 
       {/* Recent Projects Section (Direct Access on Home Screen) */}
       {savedProjects.length > 0 && (
