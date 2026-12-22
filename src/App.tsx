@@ -20,7 +20,36 @@ import {
   DEFAULT_CONFIG,
   calculateLoopClosures,
   perform3DNetworkAdjustment,
+  ecefToGeodetic,
 } from './utils/geodesy';
+import type { CRSSystem } from './types/gnss';
+
+const DEFAULT_SURVEYOR_STORAGE_KEY = 'nirengi_default_surveyor_v1';
+
+function loadSavedSurveyor(): string {
+  try {
+    return localStorage.getItem(DEFAULT_SURVEYOR_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function persistSurveyor(name: string): void {
+  try {
+    localStorage.setItem(DEFAULT_SURVEYOR_STORAGE_KEY, name);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function detectTurefTmFromEcef(x: number, y: number, z: number): { crsSystem: CRSSystem; dom: number } | null {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+  if (Math.hypot(x, y, z) < 6.0e6) return null;
+  const { lon } = ecefToGeodetic(x, y, z);
+  if (!Number.isFinite(lon) || lon < 24.5 || lon > 45.5) return null;
+  const dom = Math.min(42, Math.max(27, Math.round(lon / 3) * 3));
+  return { crsSystem: `TUREF-TM${dom}` as CRSSystem, dom };
+}
 import {
   batchProcessNetworkBaselinesRtklib,
   RtklibNetworkFailure,
@@ -131,7 +160,40 @@ export default function App() {
   );
 
   // Job Configurations
-  const [config, setConfig] = useState<JobConfig>(() => initialSession?.config || DEFAULT_CONFIG);
+  const [config, setConfig] = useState<JobConfig>(() => {
+    const savedSurveyor = loadSavedSurveyor();
+    if (initialSession?.config) {
+      return {
+        ...initialSession.config,
+        surveyor: initialSession.config.surveyor || savedSurveyor || DEFAULT_CONFIG.surveyor,
+      };
+    }
+    return {
+      ...DEFAULT_CONFIG,
+      surveyor: savedSurveyor || DEFAULT_CONFIG.surveyor,
+    };
+  });
+  const configRef = React.useRef<JobConfig>(config);
+  configRef.current = config;
+
+  const handleChangeConfig = (newConfig: JobConfig) => {
+    if (newConfig.surveyor !== configRef.current.surveyor) {
+      persistSurveyor(newConfig.surveyor);
+    }
+    configRef.current = newConfig;
+    setConfig(newConfig);
+  };
+
+  const handleResetConfigDefaults = () => {
+    const keptSurveyor = loadSavedSurveyor() || configRef.current.surveyor || DEFAULT_CONFIG.surveyor;
+    const next: JobConfig = {
+      ...DEFAULT_CONFIG,
+      projectName: configRef.current.projectName,
+      surveyor: keptSurveyor,
+    };
+    configRef.current = next;
+    setConfig(next);
+  };
 
   // Network Elements
   const [stations, setStations] = useState<Record<string, Station>>(() => initialSession?.stations || {});
@@ -279,6 +341,23 @@ export default function App() {
   };
 
   const handleAddStation = (st: Station) => {
+    const curCfg = configRef.current;
+    if (!curCfg.crsManuallySelected && !curCfg.tmAutoDetected) {
+      const detected = detectTurefTmFromEcef(st.x, st.y, st.z);
+      if (detected) {
+        const nextCfg: JobConfig = {
+          ...curCfg,
+          crsSystem: detected.crsSystem,
+          dom: detected.dom,
+          tmAutoDetected: true,
+        };
+        configRef.current = nextCfg;
+        setConfig(nextCfg);
+        showToast(
+          `Konuma göre TM dilimi otomatik seçildi: ${detected.crsSystem} (DOM ${detected.dom}°)`
+        );
+      }
+    }
     setStations((prev) => ({ ...prev, [st.id]: st }));
   };
 
@@ -596,13 +675,20 @@ export default function App() {
   };
 
   // Project Management Handlers
-  const handleNewProject = () => {
+  const handleNewProject = (projectName: string) => {
     const newId = 'project-' + Date.now();
-    setCurrentProjectId(newId);
-    setConfig({
+    const keptSurveyor = loadSavedSurveyor() || configRef.current.surveyor || DEFAULT_CONFIG.surveyor;
+    const trimmedName = projectName.trim() || 'Yeni GNSS Nirengi Projesi';
+    const nextConfig: JobConfig = {
       ...DEFAULT_CONFIG,
-      projectName: 'Yeni GNSS Nirengi Projesi',
-    });
+      projectName: trimmedName,
+      surveyor: keptSurveyor,
+      crsManuallySelected: false,
+      tmAutoDetected: false,
+    };
+    configRef.current = nextConfig;
+    setCurrentProjectId(newId);
+    setConfig(nextConfig);
     setStations({});
     setBaselines([]);
     setLoopClosures([]);
@@ -616,7 +702,7 @@ export default function App() {
     setIonoParams(undefined);
     clearActiveSession();
     setActiveTab('stations');
-    showToast('Yeni proje başlatıldı. Lütfen nokta ve baz verilerini giriniz.');
+    showToast(`"${trimmedName}" projesi başlatıldı. İlk RINEX dosyasını yükleyebilirsiniz.`);
   };
 
   const rehydrateAssetsFromOpfs = useCallback(async (project: SavedProject) => {
@@ -1148,6 +1234,9 @@ export default function App() {
             onNavigateTab={(tab) => setActiveTab(tab as TabKey)}
             onShowToast={showToast}
             onOpenAbout={() => setIsAboutModalOpen(true)}
+            config={config}
+            onChangeConfig={handleChangeConfig}
+            onResetConfigDefaults={handleResetConfigDefaults}
           />
         )}
 
@@ -1159,8 +1248,8 @@ export default function App() {
             timeZone={config.timeZone}
             elevationMask={config.elevationMask}
             config={config}
-            onChangeConfig={setConfig}
-            onResetConfigDefaults={() => setConfig(DEFAULT_CONFIG)}
+            onChangeConfig={handleChangeConfig}
+            onResetConfigDefaults={handleResetConfigDefaults}
             onUpdateStation={handleUpdateStation}
             onUpdateStationsBatch={handleUpdateStationsBatch}
             onAddStation={handleAddStation}
@@ -1355,7 +1444,7 @@ export default function App() {
       )}
 
       {/* Footer */}
-      <footer className="bg-slate-900 border-t border-slate-800 py-5 mt-auto no-print text-xs text-slate-400">
+      <footer className="bg-slate-900 border-t border-slate-800 py-3.5 mt-auto no-print text-xs text-slate-400 sticky bottom-0 z-30 shadow-[0_-4px_12px_rgba(15,23,42,0.12)]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 flex-wrap justify-center sm:justify-start">
             <span className="font-bold text-slate-200">BSR Maps &bull; Nirengi Hesabı</span>

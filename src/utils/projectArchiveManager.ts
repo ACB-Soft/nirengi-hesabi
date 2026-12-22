@@ -116,7 +116,6 @@ function generateProjectSummaryText(project: SavedProject): string {
   text += `Proje Adı           : ${project.name}\n`;
   text += `Proje ID            : ${project.id}\n`;
   text += `Hesaplayan          : ${cfg?.surveyor || 'Belirtilmemiş'}\n`;
-  text += `Kontrol Eden        : ${cfg?.checker || 'Belirtilmemiş'}\n`;
   text += `Kurum/Kuruluş       : ${cfg?.institution || 'BSR Maps Geodesy'}\n`;
   text += `Koordinat Sistemi   : ${cfg?.crsSystem || 'TUREF-TM30'} (DOM: ${cfg?.dom || 30}°)\n`;
   text += `Elipsoid            : ${cfg?.ellipsoid || 'GRS80'}\n`;

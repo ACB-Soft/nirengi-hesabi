@@ -162,7 +162,6 @@ export const ReportExportTab: React.FC<Props> = ({
     reportTxt += `PROJE BİLGİLERİ:\n`;
     reportTxt += `Proje Adı           : ${config.projectName}\n`;
     reportTxt += `Mühendis / Firma    : ${config.surveyor}\n`;
-    reportTxt += `Kontrol Eden        : ${config.checker || '-'}\n`;
     reportTxt += `Koordinat Sistemi   : ${config.crsSystem} (DOM: ${config.dom} Derece)\n`;
     reportTxt += `Referans Elipsoidi  : ${config.ellipsoid} (a=6378137.0 m, 1/f=298.257222101)\n`;
     reportTxt += `Dengeleme Modu      : ${
@@ -1199,19 +1198,11 @@ export const ReportExportTab: React.FC<Props> = ({
             çözülmüş ve doğrulanmıştır.
           </div>
 
-          <div className="grid grid-cols-2 pt-4 text-center text-xs font-sans">
+          <div className="flex justify-center pt-4 text-center text-xs font-sans">
             <div>
               <div className="font-bold text-slate-900 text-sm">Hesaplayan Mühendis</div>
               <div className="text-slate-600 mt-0.5">{config.surveyor}</div>
               <div className="text-[11px] text-slate-400">Sicil / Belge No: _________</div>
-              <div className="h-16 border-b border-dashed border-slate-400 w-52 mx-auto mt-2"></div>
-              <div className="text-[10px] text-slate-400 mt-1 font-semibold uppercase">İmza &bull; Kaşe</div>
-            </div>
-
-            <div>
-              <div className="font-bold text-slate-900 text-sm">Kontrol Eden / Onaylayan</div>
-              <div className="text-slate-600 mt-0.5">{config.checker || 'Kontrol Mühendisi'}</div>
-              <div className="text-[11px] text-slate-400">Proje Birimi</div>
               <div className="h-16 border-b border-dashed border-slate-400 w-52 mx-auto mt-2"></div>
               <div className="text-[10px] text-slate-400 mt-1 font-semibold uppercase">İmza &bull; Kaşe</div>
             </div>

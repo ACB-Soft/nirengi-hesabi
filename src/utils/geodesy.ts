@@ -2641,16 +2641,15 @@ export function exportAdjustmentToExcel(
 // ============================================================================
 
 export const DEFAULT_CONFIG: JobConfig = {
-  projectName: 'GNSS Nirengi Ağı Dengeleme Projesi',
+  projectName: 'Yeni GNSS Nirengi Projesi',
   surveyor: 'Harita Mühendisi',
-  checker: 'Kontrol Mühendisi',
   institution: '',
   timeZone: 'GMT+03:00',
   crsSystem: 'TUREF-TM30',
   dom: 30, // Central Meridian for TM30 is 30°
   angleUnit: 'Gon',
   lengthUnit: 'Metre',
-  satelliteSystems: 'GPS+GLONASS',
+  satelliteSystems: 'GPS+Galileo',
   elevationMask: 10,
   horizontalTolerance: 0.03, // 0.03 m
   verticalTolerance: 0.05, // 0.05 m

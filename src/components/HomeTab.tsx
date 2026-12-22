@@ -1,6 +1,6 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { SavedProject, ProjectNavFileRef } from '../utils/projectStorage';
-import { IgsSp3File } from '../types/gnss';
+import { IgsSp3File, JobConfig } from '../types/gnss';
 import { signBackupData } from '../utils/backupIntegrity';
 import {
   exportSecureProjectZipArchive,
@@ -9,6 +9,7 @@ import {
   ImportArchiveResult,
 } from '../utils/projectArchiveManager';
 import { HomeAntennaCatalogSection } from './HomeAntennaCatalogSection';
+import { JobConfigTab } from './JobConfigTab';
 import {
   FilePlus2,
   FolderOpen,
@@ -30,10 +31,11 @@ import {
   Loader2,
   Lock,
   Info,
+  Settings,
 } from 'lucide-react';
 
 interface HomeTabProps {
-  onNewProject: () => void;
+  onNewProject: (projectName: string) => void;
   onRestoreBackup: (data: any) => void;
   onRestoreArchive?: (result: ImportArchiveResult) => void;
   onOpenProject: (project: SavedProject) => void;
@@ -49,6 +51,9 @@ interface HomeTabProps {
   onNavigateTab?: (tab: string) => void;
   onShowToast?: (msg: string) => void;
   onOpenAbout?: () => void;
+  config?: JobConfig;
+  onChangeConfig?: (newConfig: JobConfig) => void;
+  onResetConfigDefaults?: () => void;
 }
 
 export const HomeTab: React.FC<HomeTabProps> = ({
@@ -64,8 +69,58 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   onNavigateTab,
   onShowToast,
   onOpenAbout,
+  config,
+  onChangeConfig,
+  onResetConfigDefaults,
 }) => {
   const [isLoadModalOpen, setIsLoadModalOpen] = useState(false);
+  const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
+  const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
+  const [newProjectName, setNewProjectName] = useState('');
+  const [newProjectError, setNewProjectError] = useState<string | null>(null);
+  const newProjectInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isConfigModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsConfigModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isConfigModalOpen]);
+
+  useEffect(() => {
+    if (!isNewProjectModalOpen) return;
+    const timer = setTimeout(() => {
+      newProjectInputRef.current?.focus();
+    }, 30);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsNewProjectModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isNewProjectModalOpen]);
+
+  const handleOpenNewProjectModal = () => {
+    setNewProjectName('');
+    setNewProjectError(null);
+    setIsNewProjectModalOpen(true);
+  };
+
+  const handleConfirmNewProject = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const trimmed = newProjectName.trim();
+    if (!trimmed) {
+      setNewProjectError('Lütfen bir proje adı giriniz.');
+      newProjectInputRef.current?.focus();
+      return;
+    }
+    setIsNewProjectModalOpen(false);
+    onNewProject(trimmed);
+  };
   const zipFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [archiveProgress, setArchiveProgress] = useState<{
@@ -300,7 +355,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Card 1: Yeni Proje Başlat */}
         <div
-          onClick={onNewProject}
+          onClick={handleOpenNewProjectModal}
           className="group bg-white hover:bg-sky-50/40 p-5 sm:p-6 rounded-2xl border-2 border-slate-200 hover:border-sky-500 shadow-xs hover:shadow-md transition-all cursor-pointer flex flex-col justify-between"
         >
           <div className="space-y-3">
@@ -356,8 +411,22 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         </div>
       </div>
 
-      {/* ATX Anten Kalibrasyon Kataloğu & Hakkında/Lisanslar Butonları */}
+      {/* Proje Ayarları, ATX Anten Kataloğu & Hakkında/Lisanslar Butonları */}
       <div className="flex flex-wrap items-center gap-3">
+        {config && onChangeConfig && (
+          <button
+            type="button"
+            onClick={() => setIsConfigModalOpen(true)}
+            className="px-4 py-2.5 bg-white hover:bg-slate-50 border border-slate-300 hover:border-sky-500 text-slate-800 rounded-xl shadow-xs transition cursor-pointer inline-flex items-center gap-2.5 text-xs font-bold"
+          >
+            <Settings className="w-4 h-4 text-sky-600 shrink-0" />
+            <span>Proje Ayarları</span>
+            <span className="text-slate-400 font-normal" aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums text-slate-500 font-semibold">
+              {config.crsSystem} (DOM {config.dom}°)
+            </span>
+          </button>
+        )}
         <HomeAntennaCatalogSection onShowToast={onShowToast} />
         {onOpenAbout && (
           <button
@@ -919,6 +988,134 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg shadow-xs transition cursor-pointer"
               >
                 Anladım, Kapat
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Yeni Proje Başlat Popup Modal */}
+      {isNewProjectModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          onClick={() => setIsNewProjectModalOpen(false)}
+        >
+          <form
+            onSubmit={handleConfirmNewProject}
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 bg-slate-900 text-white">
+              <div className="flex items-center gap-2.5">
+                <FilePlus2 className="w-5 h-5 text-sky-400" />
+                <h3 className="text-sm sm:text-base font-bold">Yeni Proje Başlat</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsNewProjectModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                aria-label="Kapat"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Proje Adı
+                </label>
+                <input
+                  ref={newProjectInputRef}
+                  type="text"
+                  value={newProjectName}
+                  onChange={(e) => {
+                    setNewProjectName(e.target.value);
+                    if (newProjectError) setNewProjectError(null);
+                  }}
+                  placeholder="Örn: Yalova Statik Nirengi Ağı"
+                  className={`w-full px-3.5 py-2.5 text-sm border rounded-lg focus:outline-none focus:ring-2 text-slate-900 bg-white ${
+                    newProjectError
+                      ? 'border-rose-400 focus:ring-rose-400'
+                      : 'border-slate-300 focus:ring-sky-500'
+                  }`}
+                />
+                {newProjectError && (
+                  <p className="text-xs font-semibold text-rose-600 mt-1.5">{newProjectError}</p>
+                )}
+              </div>
+
+              <div className="p-3 bg-sky-50 border border-sky-200 rounded-lg flex items-start gap-2 text-xs text-sky-900">
+                <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  TM dilimi (DOM), ilk RINEX dosyası yüklendiğinde nokta konumundan otomatik tespit edilir. Gerekirse <strong>Proje Ayarları</strong>&apos;ndan değiştirebilirsiniz.
+                </p>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsNewProjectModalOpen(false)}
+                className="px-4 py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                İptal
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer shadow-xs"
+              >
+                Projeyi Oluştur
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Proje Ayarları Popup Modal */}
+      {isConfigModalOpen && config && onChangeConfig && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4"
+          onClick={() => setIsConfigModalOpen(false)}
+        >
+          <div
+            className="bg-slate-50 rounded-2xl shadow-2xl border border-slate-200 max-w-6xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 bg-slate-900 text-white shrink-0">
+              <div className="flex items-center gap-2.5">
+                <Settings className="w-5 h-5 text-sky-400" />
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold">
+                    Proje Ayarları
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    {config.projectName || 'Tanımsız Proje'} &bull; {config.crsSystem} (DOM: {config.dom}°) &bull; {config.timeZone}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsConfigModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                aria-label="Kapat"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto flex-1">
+              <JobConfigTab
+                config={config}
+                onChange={onChangeConfig}
+                onResetDefaults={onResetConfigDefaults || (() => {})}
+              />
+            </div>
+            <div className="px-5 py-3.5 bg-white border-t border-slate-200 flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsConfigModalOpen(false)}
+                className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Kapat
               </button>
             </div>
           </div>

@@ -17,7 +17,6 @@ import {
   IgsSp3File,
   JobConfig,
 } from '../types/gnss';
-import { JobConfigTab } from './JobConfigTab';
 import { QcSkyplotTab } from './QcSkyplotTab';
 import { AntennaCatalogModal } from './HomeAntennaCatalogSection';
 import {
@@ -92,9 +91,6 @@ import {
   Info,
   FileCode,
   Sparkles,
-  Settings,
-  ChevronDown,
-  ChevronUp,
   AlertTriangle,
 } from 'lucide-react';
 
@@ -156,7 +152,6 @@ export const StationsAntennaTab: React.FC<Props> = ({
   onAtxFilesSaved,
   uploadedAtxFiles = [],
 }) => {
-  const [isConfigOpen, setIsConfigOpen] = useState(false);
   const [isQcModalOpen, setIsQcModalOpen] = useState(false);
   const [qcSelectedStationId, setQcSelectedStationId] = useState<string>('');
 
@@ -683,53 +678,6 @@ export const StationsAntennaTab: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      {/* 1. Proje Ayarları ve Jeodezik Parametreler (Birleştirilmiş Bölüm) */}
-      {config && onChangeConfig && (
-        <div className="bg-white rounded-xl shadow-xs border border-slate-200 overflow-hidden">
-          <div className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-50 border-b border-slate-200">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
-                <Settings className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                    Proje Ayarları ve Jeodezik Parametreler
-                  </h2>
-                  <span className="text-[11px] font-semibold bg-sky-100 text-sky-800 px-2.5 py-0.5 rounded-full border border-sky-200">
-                    {config.crsSystem} (DOM: {config.dom}°)
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Proje: <strong className="text-slate-800">{config.projectName || 'Tanımsız Proje'}</strong> • Hesaplayan: <strong className="text-slate-800">{config.surveyor || '-'}</strong> • Zaman Dilimi: <strong className="text-slate-800">{config.timeZone}</strong> • Elipsoit: <strong className="text-slate-800">GRS80</strong>
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setIsConfigOpen(!isConfigOpen)}
-                className="px-3.5 py-2 text-xs font-semibold bg-white hover:bg-slate-100 text-slate-700 rounded-lg border border-slate-300 transition cursor-pointer flex items-center gap-1.5 shadow-2xs"
-              >
-                <Sliders className="w-3.5 h-3.5 text-sky-600" />
-                <span>{isConfigOpen ? 'Proje Ayarlarını Kapat' : 'Proje Ayarlarını Düzenle'}</span>
-                {isConfigOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              </button>
-            </div>
-          </div>
-
-          {isConfigOpen && (
-            <div className="p-5 border-t border-slate-200 bg-slate-50/50">
-              <JobConfigTab
-                config={config}
-                onChange={onChangeConfig}
-                onResetDefaults={onResetConfigDefaults || (() => {})}
-              />
-            </div>
-          )}
-        </div>
-      )}
-
       {/* Overview Header Banner */}
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -752,7 +700,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
                 setIsQcModalOpen(true);
               }}
               className="px-3.5 py-2 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-xs transition cursor-pointer flex items-center gap-1.5"
-              title="Oturum görünümü (Occupation View), Skyplot ve SNR Kalite Kontrol penceresini aç"
+              title="Oturum zaman çizelgeleri (Occupation View) penceresini aç"
             >
               <Compass className="w-3.5 h-3.5 text-indigo-100" />
               <span>Kalite Kontrol (QC)</span>
@@ -1825,16 +1773,11 @@ export const StationsAntennaTab: React.FC<Props> = ({
                   <Compass className="w-5 h-5 text-indigo-300" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-bold text-sm sm:text-base text-white">
-                      Kalite Kontrol (QC) &amp; GNSS Görüntüleme Pencereleri
-                    </h3>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                      Topcon Tools Standart
-                    </span>
-                  </div>
+                  <h3 className="font-bold text-sm sm:text-base text-white">
+                    Oturum zaman çizelgeleri (Occupation View)
+                  </h3>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Oturum zaman çizelgeleri (Occupation View), kutupsal gökyüzü görünürlüğü (Skyplot) ve SNR analizleri
+                    İstasyon ve uydu gözlem oturumlarının zaman çizelgesi
                   </p>
                 </div>
               </div>

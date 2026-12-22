@@ -29,14 +29,14 @@ export interface WorkerProgressMessage {
 export interface JobConfig {
   projectName: string;
   surveyor: string; // Hesaplayan
-  checker: string; // Kontrol Eden
+  checker?: string; // Kontrol Eden (legacy optional for older backups)
   institution?: string;
   timeZone: string; // User editable (e.g. GMT+03:00)
   crsSystem: CRSSystem;
   dom: number; // Central Meridian (DOM): 27, 30, 33, 36, 39, 42
   angleUnit: AngleUnit;
   lengthUnit: 'Metre';
-  satelliteSystems: 'GPS Only' | 'GPS+GLONASS' | 'Multi-GNSS';
+  satelliteSystems: 'GPS Only' | 'GPS+Galileo' | 'GPS+GLONASS' | 'Multi-GNSS';
   elevationMask: number; // Degrees, default 10
   horizontalTolerance: number; // meters, default 0.03m
   verticalTolerance: number; // meters, default 0.05m
@@ -49,8 +49,10 @@ export interface JobConfig {
   maxOutlierIterations?: number; // Default 5
   minSessionMinutes?: number; // Default 60 min (hard gate)
   recommendedSessionMinutes?: number; // Default 120 min (warning threshold)
-  zwdThresholdKm?: number; // Default 15 km (relative ZWD estimation threshold)
-  enableSolidEarthTide?: boolean; // Default true (IERS degree-2 solid earth tide)
+  zwdThresholdKm?: number; // Default 15 km (relative atmosphere estimation threshold)
+  enableSolidEarthTide?: boolean; // Default true (solid earth tide)
+  crsManuallySelected?: boolean; // True when user explicitly selected TM zone in Proje Ayarları
+  tmAutoDetected?: boolean; // True once TM zone was auto-detected from first RINEX position
 }
 
 export interface AntennaData {

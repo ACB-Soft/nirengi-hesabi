@@ -1,14 +1,14 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
- * Proje Ayarları (Job Configurations)
- * Topcon & Trimble Uyumlu Jeodezik Parametreler
+ *
+ * Proje Ayarları
+ * RTKLIB baz çözümü ve serbest ağ dengelemesi parametreleri
  */
 
 import React from 'react';
 import { JobConfig, CRSSystem, AngleUnit } from '../types/gnss';
-import { Settings, Globe2, Compass, ShieldCheck, Clock } from 'lucide-react';
+import { Compass, RotateCcw, Satellite, ShieldCheck, Clock } from 'lucide-react';
 
 interface Props {
   config: JobConfig;
@@ -37,53 +37,51 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
       ...config,
       crsSystem: crs,
       dom,
+      crsManuallySelected: true,
     });
   };
 
+  const handleDomChange = (rawValue: string) => {
+    const parsed = parseInt(rawValue, 10);
+    onChange({
+      ...config,
+      dom: Number.isFinite(parsed) ? parsed : 30,
+      crsManuallySelected: true,
+    });
+  };
+
+  // Eski projelerdeki 'GPS+GLONASS' / 'Multi-GNSS' değerleri RTKLIB davranışıyla uyumlu olarak GPS+Galileo'ya eşlenir.
+  const activeSatelliteMode: 'GPS Only' | 'GPS+Galileo' =
+    config.satelliteSystems === 'GPS Only' ? 'GPS Only' : 'GPS+Galileo';
+
   return (
-    <div className="space-y-6">
-      {/* Overview Banner - Açık Renk Tasarım */}
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h2 className="text-base sm:text-lg font-bold text-slate-900">
-              Proje Ayarları ve Jeodezik Parametreler
-            </h2>
-            <p className="text-xs text-slate-500 max-w-2xl leading-relaxed">
-              TUREF / ITRF96 referans sistemi, jeodezik ağ kriterleri ve Topcon & Trimble yazılım standartlarına uygun proje tanımları ve dengeleme toleransları.
-            </p>
-          </div>
-          <button
-            onClick={onResetDefaults}
-            className="self-start md:self-auto px-3.5 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg border border-slate-300 transition cursor-pointer flex items-center gap-1.5"
-            title="Tüm ayarları varsayılan değerlerine sıfırlar"
-          >
-            <Settings className="w-3.5 h-3.5 text-sky-600" />
-            <span>Varsayılan Ayarlara Dön</span>
-          </button>
-        </div>
+    <div className="space-y-5">
+      {/* Kompakt Üst Araç Çubuğu */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+        <p className="text-xs text-slate-600 leading-relaxed">
+          Referans sistemi, RTKLIB baz çözüm seçenekleri ve serbest ağ dengelemesi kalite kontrol parametreleri.
+        </p>
+        <button
+          type="button"
+          onClick={onResetDefaults}
+          className="self-start sm:self-auto px-3.5 py-2 text-xs font-semibold bg-white hover:bg-slate-100 text-slate-700 rounded-lg border border-slate-300 transition cursor-pointer flex items-center gap-1.5 shrink-0"
+          title="Teknik ayarları varsayılana döndürür; proje adı ve hesaplayan bilgisi korunur"
+        >
+          <RotateCcw className="w-3.5 h-3.5 text-sky-600" />
+          <span>Varsayılan Ayarlara Dön</span>
+        </button>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        {/* 1. Proje Tanımları */}
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
+      {/* Tek Ekranda 3 Temiz Grup */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        {/* 1. Genel ve Referans Sistemi */}
+        <div className="bg-white rounded-xl shadow-xs border border-slate-200 p-5 space-y-4">
           <div className="flex items-center gap-2 text-slate-800 font-bold border-b border-slate-100 pb-3">
-            <Globe2 className="w-4 h-4 text-sky-600" />
-            <h3 className="text-sm font-bold">Proje Tanımları</h3>
+            <Compass className="w-4 h-4 text-sky-600" />
+            <h3 className="text-sm font-bold">Genel ve Referans Sistemi</h3>
           </div>
 
           <div className="space-y-3.5 text-xs">
-            <div>
-              <label className="block text-slate-600 font-semibold mb-1">Proje Başlığı</label>
-              <input
-                type="text"
-                value={config.projectName}
-                onChange={(e) => handleChange('projectName', e.target.value)}
-                placeholder="Proje adını giriniz"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-sky-500 font-medium text-slate-800 bg-white"
-              />
-            </div>
-
             <div>
               <label className="block text-slate-600 font-semibold mb-1">Hesaplayan</label>
               <input
@@ -93,31 +91,20 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                 placeholder="Hesaplayan harita mühendisi"
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-sky-500 text-slate-800 bg-white"
               />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Yeni projelerde otomatik korunur.
+              </p>
             </div>
 
             <div>
-              <label className="block text-slate-600 font-semibold mb-1">Kontrol Eden</label>
-              <input
-                type="text"
-                value={config.checker || ''}
-                onChange={(e) => handleChange('checker', e.target.value)}
-                placeholder="Kontrol eden mühendis / kurum"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-sky-500 text-slate-800 bg-white"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* 2. Referans ve Projeksiyon Sistemi */}
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
-          <div className="flex items-center gap-2 text-slate-800 font-bold border-b border-slate-100 pb-3">
-            <Compass className="w-4 h-4 text-emerald-600" />
-            <h3 className="text-sm font-bold">Referans ve Projeksiyon Sistemi</h3>
-          </div>
-
-          <div className="space-y-3 text-xs">
-            <div>
-              <label className="block text-slate-600 font-semibold mb-1">Koordinat Sistemi & Dilim</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-slate-600 font-semibold">Koordinat Sistemi &amp; Dilim</label>
+                {config.tmAutoDetected && !config.crsManuallySelected && (
+                  <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                    Otomatik
+                  </span>
+                )}
+              </div>
               <select
                 value={config.crsSystem}
                 onChange={(e) => handleCrsChange(e.target.value as CRSSystem)}
@@ -130,6 +117,9 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                 <option value="TUREF-TM39">TUREF / ITRF96 (TM39 - 3° Dilim)</option>
                 <option value="TUREF-TM42">TUREF / ITRF96 (TM42 - 3° Dilim)</option>
               </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                İlk RINEX konumundan otomatik seçilir; gerekirse elle değiştirilebilir.
+              </p>
             </div>
 
             <div>
@@ -138,10 +128,10 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                 <input
                   type="number"
                   value={config.dom}
-                  onChange={(e) => handleChange('dom', parseInt(e.target.value, 10) || 30)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-slate-800 bg-white"
+                  onChange={(e) => handleDomChange(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-800 bg-white"
                 />
-                <span className="text-slate-600 font-bold">° Doğu</span>
+                <span className="text-slate-600 font-bold shrink-0">° Doğu</span>
               </div>
             </div>
 
@@ -153,9 +143,9 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                   onChange={(e) => handleChange('angleUnit', e.target.value as AngleUnit)}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-sky-500 font-medium text-slate-800 bg-white"
                 >
-                  <option value="Gon">Gons (Grad)</option>
+                  <option value="Gon">Gon (Grad)</option>
                   <option value="Degree">Derece (°)</option>
-                  <option value="DMS">DMS (GG°DD'SS")</option>
+                  <option value="DMS">DMS (GG°DD&apos;SS&quot;)</option>
                 </select>
               </div>
 
@@ -186,50 +176,114 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
           </div>
         </div>
 
-        {/* 3. Dengeleme Ayarları */}
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
+        {/* 2. RTKLIB Baz Çözüm Ayarları */}
+        <div className="bg-white rounded-xl shadow-xs border border-slate-200 p-5 space-y-4">
           <div className="flex items-center gap-2 text-slate-800 font-bold border-b border-slate-100 pb-3">
-            <ShieldCheck className="w-4 h-4 text-amber-600" />
-            <h3 className="text-sm font-bold">Dengeleme Ayarları</h3>
+            <Satellite className="w-4 h-4 text-emerald-600" />
+            <h3 className="text-sm font-bold">RTKLIB Baz Çözüm Ayarları</h3>
           </div>
 
           <div className="space-y-3.5 text-xs">
             <div>
-              <label className="block text-slate-600 font-semibold mb-1">Uydu Seçenekleri</label>
+              <label className="block text-slate-600 font-semibold mb-1">Uydu Sistemleri</label>
               <select
-                value={config.satelliteSystems || 'GPS+GLONASS'}
+                value={activeSatelliteMode}
                 onChange={(e) => handleChange('satelliteSystems', e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-sky-500 font-semibold text-slate-800 bg-white"
               >
-                <option value="GPS Only">GPS Only</option>
-                <option value="GPS+GLONASS">GPS + GLONASS (GPS+)</option>
-                <option value="Multi-GNSS">Multi-GNSS (GPS+GLONASS+Galileo+BeiDou)</option>
+                <option value="GPS+Galileo">GPS + Galileo (L1 + L2)</option>
+                <option value="GPS Only">GPS (yalnızca L1)</option>
               </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                {activeSatelliteMode === 'GPS Only'
+                  ? 'RTKLIB tek frekans (L1) yalnızca GPS çözer.'
+                  : 'RTKLIB çift frekans (L1+L2) GPS ve Galileo çözer.'}
+              </p>
             </div>
 
             <div>
-              <label className="block text-slate-600 font-semibold mb-1">Elevation Mask</label>
+              <label className="block text-slate-600 font-semibold mb-1">Yükseklik Maskesi</label>
               <div className="flex items-center gap-2">
                 <input
                   type="number"
+                  min="0"
+                  max="45"
                   value={config.elevationMask}
                   onChange={(e) => handleChange('elevationMask', parseInt(e.target.value, 10) || 10)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-slate-800 bg-white"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-800 bg-white"
                 />
-                <span className="text-slate-600 font-bold">°</span>
+                <span className="text-slate-600 font-bold shrink-0">°</span>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-slate-600 font-semibold mb-1">Uzun Baz Atmosfer Eşiği</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="1"
+                  max="500"
+                  step="1"
+                  value={config.zwdThresholdKm ?? 15}
+                  onChange={(e) => handleChange('zwdThresholdKm', Math.max(1, parseFloat(e.target.value) || 15))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-800 bg-white"
+                />
+                <span className="text-slate-600 font-semibold shrink-0">km</span>
+              </div>
+              <p className="text-[11px] text-slate-500 leading-snug mt-1">
+                {config.zwdThresholdKm ?? 15} km altında yayın iyonosferi ve Saastamoinen troposferi; üzerinde kestirilen iyonosfer (est-stec) ve ZTD (est-ztd) kullanılır.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-slate-600 font-semibold mb-1">Minimum Oturum / Ortak Baz Süresi</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="15"
+                  max="1440"
+                  step="5"
+                  value={config.minSessionMinutes ?? 60}
+                  onChange={(e) => handleChange('minSessionMinutes', Math.max(15, parseInt(e.target.value, 10) || 60))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-800 bg-white"
+                />
+                <span className="text-slate-600 font-semibold shrink-0">dk</span>
+              </div>
+              <p className="text-[11px] text-slate-500 leading-snug mt-1">
+                {config.minSessionMinutes ?? 60} dk altı oturum ve bazlar engellenir; {config.minSessionMinutes ?? 60}–{config.recommendedSessionMinutes ?? 120} dk arası uyarı verilir.
+              </p>
+            </div>
+
+            <label className="flex items-center gap-2.5 pt-2 border-t border-slate-100 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.enableSolidEarthTide ?? true}
+                onChange={(e) => handleChange('enableSolidEarthTide', e.target.checked)}
+                className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500"
+              />
+              <span className="font-semibold text-slate-800">Katı Yer Gelgiti Uygula</span>
+            </label>
+          </div>
+        </div>
+
+        {/* 3. Ağ Dengeleme ve Kalite Kontrol */}
+        <div className="bg-white rounded-xl shadow-xs border border-slate-200 p-5 space-y-4">
+          <div className="flex items-center gap-2 text-slate-800 font-bold border-b border-slate-100 pb-3">
+            <ShieldCheck className="w-4 h-4 text-amber-600" />
+            <h3 className="text-sm font-bold">Ağ Dengeleme ve Kalite Kontrol</h3>
+          </div>
+
+          <div className="space-y-3.5 text-xs">
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-slate-600 font-semibold mb-1">Yatay Tolerans</label>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5">
                   <input
                     type="number"
                     step="0.01"
                     value={config.horizontalTolerance ?? 0.03}
                     onChange={(e) => handleChange('horizontalTolerance', parseFloat(e.target.value) || 0.03)}
-                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono font-bold text-emerald-700 bg-white"
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-emerald-700 bg-white"
                   />
                   <span className="text-slate-500 font-semibold">m</span>
                 </div>
@@ -237,21 +291,20 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
 
               <div>
                 <label className="block text-slate-600 font-semibold mb-1">Dikey Tolerans</label>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5">
                   <input
                     type="number"
                     step="0.01"
                     value={config.verticalTolerance ?? 0.05}
                     onChange={(e) => handleChange('verticalTolerance', parseFloat(e.target.value) || 0.05)}
-                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono font-bold text-sky-700 bg-white"
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-sky-700 bg-white"
                   />
                   <span className="text-slate-500 font-semibold">m</span>
                 </div>
               </div>
             </div>
 
-            {/* Outlier Exclusion (Baarda & Loop Closure) Settings */}
-            <div className="pt-3 border-t border-slate-100 space-y-2">
+            <div className="pt-3 border-t border-slate-100 space-y-2.5">
               <label className="flex items-start gap-2.5 cursor-pointer">
                 <input
                   type="checkbox"
@@ -261,107 +314,38 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                 />
                 <div className="flex-1">
                   <span className="font-bold text-slate-800">Kaba Hataları Otomatik Dışla</span>
-                  <p className="text-[11px] text-slate-500 leading-tight mt-0.5">
-                    Baarda w-testi (|w| &gt; {config.wCrit ?? 3.29}) ve döngü kapanma hatasına göre ağı bozan kaba hatalı bazları otomatik tespit edip dengelemeden dışlar.
+                  <p className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                    Baarda w-testi (|w| &gt; {config.wCrit ?? 3.29}) ve döngü kapanma hatasına göre uyumsuz bazları otomatik dışlar.
                   </p>
                 </div>
               </label>
 
               {(config.autoExcludeOutliers ?? true) && (
-                <div className="grid grid-cols-2 gap-2 pt-1 pl-6">
+                <div className="grid grid-cols-2 gap-2.5 pt-1 pl-6">
                   <div>
-                    <label className="block text-slate-600 font-medium mb-0.5 text-[11px]">Baarda w-Kritik</label>
+                    <label className="block text-slate-600 font-medium mb-1 text-[11px]">Baarda w-Kritik</label>
                     <input
                       type="number"
                       step="0.01"
                       value={config.wCrit ?? 3.29}
                       onChange={(e) => handleChange('wCrit', parseFloat(e.target.value) || 3.29)}
-                      className="w-full px-2 py-1 border border-slate-300 rounded font-mono font-bold text-slate-800 bg-white text-xs"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-800 bg-white text-xs"
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-600 font-medium mb-0.5 text-[11px]">Maks. İterasyon</label>
+                    <label className="block text-slate-600 font-medium mb-1 text-[11px]">Maks. İterasyon</label>
                     <input
                       type="number"
                       min="1"
                       max="10"
                       value={config.maxOutlierIterations ?? 5}
                       onChange={(e) => handleChange('maxOutlierIterations', parseInt(e.target.value, 10) || 5)}
-                      className="w-full px-2 py-1 border border-slate-300 rounded font-mono font-bold text-slate-800 bg-white text-xs"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-800 bg-white text-xs"
                     />
                   </div>
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 4. Oturum Kriterleri ve Jeodinamik Modeller */}
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
-        <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2 text-slate-800 font-bold">
-            <Clock className="w-4 h-4 text-indigo-600" />
-            <h3 className="text-sm font-bold">Oturum Süresi ve Fiziksel Modeller</h3>
-          </div>
-          <span className="text-[11px] font-mono text-slate-500">
-            Çift Farklı Serbest Ağ &amp; IERS Standartları
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 text-xs">
-          {/* Minimum Session Gate */}
-          <div className="space-y-3 p-3.5 bg-slate-50 rounded-lg border border-slate-200">
-            <div>
-              <label className="block text-slate-800 font-bold mb-1">Minimum Oturum / Ortak Baz Süresi (dk)</label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min="15"
-                  max="1440"
-                  step="5"
-                  value={config.minSessionMinutes ?? 60}
-                  onChange={(e) => handleChange('minSessionMinutes', Math.max(15, parseInt(e.target.value, 10) || 60))}
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-900 bg-white"
-                />
-                <span className="text-slate-600 font-semibold shrink-0">dakika</span>
-              </div>
-              <p className="text-[11px] text-slate-600 leading-snug mt-1.5">
-                {config.minSessionMinutes ?? 60} dk altı oturum ve bazlar bloke edilir; {config.minSessionMinutes ?? 60}–{config.recommendedSessionMinutes ?? 120} dk arası kısa oturum uyarısı verir.
-              </p>
-            </div>
-          </div>
-
-          {/* Atmosphere & Earth Tide */}
-          <div className="space-y-3 p-3.5 bg-slate-50 rounded-lg border border-slate-200">
-            <div>
-              <label className="block text-slate-800 font-bold mb-1">Göreceli Troposfer (ΔZWD) Eşiği</label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min="1"
-                  max="500"
-                  step="1"
-                  value={config.zwdThresholdKm ?? 15}
-                  onChange={(e) => handleChange('zwdThresholdKm', Math.max(1, parseFloat(e.target.value) || 15))}
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-900 bg-white"
-                />
-                <span className="text-slate-600 font-semibold shrink-0">km</span>
-              </div>
-              <p className="text-[11px] text-slate-600 leading-snug mt-1">
-                {config.zwdThresholdKm ?? 15} km üzerindeki bazlarda EKF içinde ek göreceli Zenit Islak Gecikmesi (ΔZWD) parametresi kestirilir.
-              </p>
-            </div>
-
-            <label className="flex items-center gap-2 pt-1 border-t border-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={config.enableSolidEarthTide ?? true}
-                onChange={(e) => handleChange('enableSolidEarthTide', e.target.checked)}
-                className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500"
-              />
-              <span className="font-bold text-slate-800">IERS Degree-2 Katı Yer Gelgiti Uygula</span>
-            </label>
           </div>
         </div>
       </div>
