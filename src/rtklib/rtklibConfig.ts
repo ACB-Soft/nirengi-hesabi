@@ -37,7 +37,7 @@ export interface RtklibStaticOptions {
   ambiguityMode?: RtklibArMode; // varsayılan continuous
   ratioThreshold?: number; // varsayılan 3.0
   glonassAr?: 'off' | 'on' | 'autocal'; // varsayılan off (farklı marka alıcılarda IFB)
-  solutionType?: 'forward' | 'backward' | 'combined'; // varsayılan forward
+  solutionType?: 'forward' | 'backward' | 'combined'; // varsayılan combined (ileri+geri birleştirilmiş)
   solidEarthTide?: boolean; // varsayılan true
   /** Gözlem seyreltme aralığı (s). 0/undefined: tüm epoklar. */
   intervalSec?: number;
@@ -96,7 +96,7 @@ export function buildRtklibStaticConfig(
   const c: Record<string, string> = {
     'pos1-posmode': 'static',
     'pos1-frequency': opt.frequency ?? 'l1+l2',
-    'pos1-soltype': opt.solutionType ?? 'forward',
+    'pos1-soltype': opt.solutionType ?? 'combined',
     'pos1-elmask': fmt(opt.elevationMaskDeg ?? 10, 1),
     'pos1-dynamics': 'off',
     'pos1-tidecorr': opt.solidEarthTide === false ? 'off' : 'solid',

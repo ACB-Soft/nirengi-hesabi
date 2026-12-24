@@ -11,7 +11,7 @@
  * - Klobuchar Ionospheric Delay & Saastamoinen Tropospheric Delay Models
  */
 
-import { IgsSp3File } from '../types/gnss';
+import { IgsSp3File, IgsClkFile } from '../types/gnss';
 
 export interface IonoParameters {
   alpha?: [number, number, number, number];
@@ -1069,4 +1069,55 @@ export function computeKlobucharIonoDelay(
     : f * 5e-9;
 
   return SPEED_OF_LIGHT * delaySec;
+}
+
+/**
+ * Validates and extracts lightweight metadata from an IGS / RINEX Clock (.CLK) file.
+ */
+export function parseIgsClkSummary(
+  content: string,
+  fileName: string,
+  sizeBytes: number
+): IgsClkFile | null {
+  if (!content || content.length < 20) return null;
+  const headerSlice = content.slice(0, 120000);
+  const headerLines = headerSlice.split(/\r?\n/);
+
+  let hasHeader = false;
+  let rinexVersion: string | undefined;
+  const satIds = new Set<string>();
+  let hasClockRecord = false;
+
+  for (const line of headerLines) {
+    if (line.includes('RINEX VERSION / TYPE')) {
+      hasHeader = true;
+      const ver = line.slice(0, 10).trim();
+      const typeChar = line.slice(20, 40).trim().toUpperCase();
+      if (typeChar.startsWith('C') || typeChar.includes('CLOCK')) {
+        rinexVersion = ver || undefined;
+      } else if (!typeChar) {
+        rinexVersion = ver || undefined;
+      } else {
+        // Not a clock RINEX file (e.g., observation or navigation)
+        return null;
+      }
+    }
+    if (/^AS\s+[GRECJS]\d{2}\s/.test(line)) {
+      hasClockRecord = true;
+      const sat = line.slice(3, 6).trim();
+      if (sat) satIds.add(sat);
+    } else if (/^AR\s+/.test(line)) {
+      hasClockRecord = true;
+    }
+    if (satIds.size >= 150) break;
+  }
+
+  if (!hasHeader && !hasClockRecord) return null;
+
+  return {
+    fileName,
+    sizeBytes,
+    satelliteCount: satIds.size > 0 ? satIds.size : undefined,
+    rinexVersion,
+  };
 }

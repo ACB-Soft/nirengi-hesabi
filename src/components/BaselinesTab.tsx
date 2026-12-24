@@ -8,7 +8,7 @@
  */
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { BaselineVector, Station, IgsSp3File, JobConfig, WorkerProgressMessage } from '../types/gnss';
+import { BaselineVector, Station, IgsSp3File, IgsClkFile, JobConfig, WorkerProgressMessage } from '../types/gnss';
 import {
   batchProcessNetworkBaselinesRtklib,
   RtklibNetworkFailure,
@@ -27,15 +27,16 @@ import {
   X,
   Upload,
   Orbit,
+  Clock,
 } from 'lucide-react';
-import { BroadcastEphemeris, IonoParameters, Sp3OrbitData, parseFullSp3File } from '../utils/rinexNavParser';
+import { BroadcastEphemeris, IonoParameters, Sp3OrbitData, parseFullSp3File, parseIgsClkSummary } from '../utils/rinexNavParser';
 import { getUnconfirmedHeightTypeStations } from '../utils/antennaCatalogManager';
 import {
   getBlockedDurationStations,
   computeCommonOverlapMinutes,
   formatDurationHoursMinutes,
 } from '../utils/gnssQcGates';
-import { saveSp3FileToOpfs, listAtxFilesInOpfs } from '../utils/opfsStorage';
+import { saveSp3FileToOpfs, saveClkFileToOpfs, listAtxFilesInOpfs } from '../utils/opfsStorage';
 import {
   prepareMergedAtxFileForRtklib,
   prepareStationsForRtklib,
@@ -48,6 +49,7 @@ interface Props {
   ephemerisMap?: Record<string, BroadcastEphemeris[]>;
   sp3Orbit?: Sp3OrbitData | null;
   loadedSp3File?: IgsSp3File | null;
+  loadedClkFile?: IgsClkFile | null;
   loadedNavFiles?: string[];
   uploadedAtxFiles?: string[];
   baselineFailures?: RtklibNetworkFailure[];
@@ -62,6 +64,8 @@ interface Props {
   onGenerateBaselines?: () => void;
   onSp3Loaded?: (sp3Data: Sp3OrbitData) => void;
   onSp3Removed?: () => void;
+  onClkLoaded?: (clkFile: IgsClkFile) => void;
+  onClkRemoved?: () => void;
   onUploadAtxFile?: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onNavigateTab?: (tab: string) => void;
   isWorkerProcessing?: boolean;
@@ -74,6 +78,7 @@ export const BaselinesTab: React.FC<Props> = ({
   config,
   sp3Orbit = null,
   loadedSp3File = null,
+  loadedClkFile = null,
   loadedNavFiles = [],
   uploadedAtxFiles = [],
   baselineFailures = [],
@@ -86,6 +91,8 @@ export const BaselinesTab: React.FC<Props> = ({
   onGenerateBaselines,
   onSp3Loaded,
   onSp3Removed,
+  onClkLoaded,
+  onClkRemoved,
   onUploadAtxFile,
   onNavigateTab,
   isWorkerProcessing = false,
@@ -231,6 +238,37 @@ export const BaselinesTab: React.FC<Props> = ({
     e.target.value = '';
   };
 
+  const handleClkFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      let text = '';
+      const isGz = file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip');
+      if (isGz) {
+        const ds = new DecompressionStream('gzip');
+        const stream = file.stream().pipeThrough(ds);
+        text = await new Response(stream).text();
+      } else {
+        text = await file.text();
+      }
+      const clkStorageName = isGz ? file.name.replace(/\.gz$/i, '') : file.name;
+      const clkFileToSave = isGz
+        ? new File([text], clkStorageName, { type: 'text/plain', lastModified: file.lastModified })
+        : file;
+      const summary = text ? parseIgsClkSummary(text, clkStorageName, clkFileToSave.size) : null;
+      if (summary && onClkLoaded) {
+        await saveClkFileToOpfs(clkFileToSave).catch(() => {});
+        onClkLoaded(summary);
+        setSolverNotice(null);
+      } else {
+        setSolverNotice('Geçerli bir IGS / RINEX uydu saat (.CLK) dosyası tespit edilemedi.');
+      }
+    } catch (err: any) {
+      setSolverNotice(`CLK okuma hatası: ${err?.message || err}`);
+    }
+    e.target.value = '';
+  };
+
   const solvePairWithRtklib = async (st1: Station, st2: Station) => {
     setIsSolvingSingle(true);
     setSingleSolution(null);
@@ -247,6 +285,7 @@ export const BaselinesTab: React.FC<Props> = ({
         {
           navFileNames: loadedNavFiles,
           sp3FileNames: loadedSp3File ? [loadedSp3File.fileName] : [],
+          clkFileNames: loadedClkFile ? [loadedClkFile.fileName] : [],
           atxFileName: mergedAtx.atxFileName,
           elevationMaskDeg: elevationMask,
           systems:
@@ -359,6 +398,32 @@ export const BaselinesTab: React.FC<Props> = ({
                   type="file"
                   accept=".sp3,.eph,.SP3,.gz,.Z"
                   onChange={handleSp3FileUpload}
+                  className="hidden"
+                />
+              </label>
+            ) : null}
+
+            {loadedClkFile && onClkRemoved ? (
+              <button
+                type="button"
+                onClick={onClkRemoved}
+                className="px-3 py-2 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-xl shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
+                title={`Yüklü CLK dosyasını kaldır: ${loadedClkFile.fileName}`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>.CLK Kaldır</span>
+              </button>
+            ) : onClkLoaded ? (
+              <label
+                className="px-3 py-2 text-xs font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
+                title="IGS Uydu Saat Dosyası (.CLK / .clk.gz) Yükle"
+              >
+                <Clock className="w-3.5 h-3.5 text-sky-600" />
+                <span>IGS .CLK Yükle</span>
+                <input
+                  type="file"
+                  accept=".clk,.CLK,.gz,.Z"
+                  onChange={handleClkFileUpload}
                   className="hidden"
                 />
               </label>

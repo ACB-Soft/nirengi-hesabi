@@ -12,6 +12,7 @@
 
 const RINEX_DIR_NAME = 'gnss_rinex_files';
 const SP3_DIR_NAME = 'gnss_sp3_files';
+const CLK_DIR_NAME = 'gnss_clk_files';
 const ATX_DIR_NAME = 'gnss_atx_files';
 
 const DB_NAME = 'bsr_gnss_offline_storage_v1';
@@ -21,6 +22,7 @@ const STORE_NAME = 'files';
 // In-memory hot caches for instant synchronous lookups
 const memoryRinexCache = new Map<string, File>();
 const memorySp3Cache = new Map<string, File>();
+const memoryClkCache = new Map<string, File>();
 const memoryAtxCache = new Map<string, File>();
 
 export interface StoredRinexFile {
@@ -434,6 +436,51 @@ export async function deleteSp3FileFromOpfs(fileName: string): Promise<boolean> 
   memorySp3Cache.delete(fileName);
   const removedOpfs = await opfsDeleteFile(SP3_DIR_NAME, fileName);
   await idbDeleteFile(SP3_DIR_NAME, fileName);
+  return removedOpfs;
+}
+
+// ============================================================================
+// Public IGS Satellite Clock Storage APIs (.CLK / .clk)
+// ============================================================================
+
+export async function saveClkFileToOpfs(file: File): Promise<void> {
+  memoryClkCache.set(file.name, file);
+  await opfsSaveFile(CLK_DIR_NAME, file);
+  await idbSaveFile(CLK_DIR_NAME, file);
+}
+
+export async function loadClkFileFromOpfs(fileName: string): Promise<File | null> {
+  const cached = memoryClkCache.get(fileName);
+  if (cached) return cached;
+
+  const opfsFile = await opfsLoadFile(CLK_DIR_NAME, fileName);
+  if (opfsFile) {
+    memoryClkCache.set(fileName, opfsFile);
+    return opfsFile;
+  }
+
+  const idbFile = await idbLoadFile(CLK_DIR_NAME, fileName);
+  if (idbFile) {
+    memoryClkCache.set(fileName, idbFile);
+    return idbFile;
+  }
+
+  return null;
+}
+
+export async function listClkFilesInOpfs(): Promise<string[]> {
+  const names = new Set<string>(memoryClkCache.keys());
+  const idbList = await idbListFiles(CLK_DIR_NAME);
+  idbList.forEach((r) => names.add(r.name));
+  const opfsList = await opfsListFiles(CLK_DIR_NAME);
+  opfsList.forEach((r) => names.add(r.name));
+  return Array.from(names);
+}
+
+export async function deleteClkFileFromOpfs(fileName: string): Promise<boolean> {
+  memoryClkCache.delete(fileName);
+  const removedOpfs = await opfsDeleteFile(CLK_DIR_NAME, fileName);
+  await idbDeleteFile(CLK_DIR_NAME, fileName);
   return removedOpfs;
 }
 

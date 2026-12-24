@@ -12,6 +12,7 @@ import {
   LoopClosure,
   AdjustmentResult,
   IgsSp3File,
+  IgsClkFile,
 } from '../types/gnss';
 
 export interface ProjectNavFileRef {
@@ -38,6 +39,7 @@ export interface SavedProject {
     adjustmentResult?: AdjustmentResult | null;
     navFiles?: ProjectNavFileRef[];
     loadedSp3File?: IgsSp3File | null;
+    loadedClkFile?: IgsClkFile | null;
     uploadedAtxFiles?: string[];
   };
 }
@@ -53,6 +55,7 @@ export interface ActiveSessionData {
   adjustmentResult: AdjustmentResult | null;
   navFiles: ProjectNavFileRef[];
   loadedSp3File: IgsSp3File | null;
+  loadedClkFile?: IgsClkFile | null;
   uploadedAtxFiles: string[];
 }
 

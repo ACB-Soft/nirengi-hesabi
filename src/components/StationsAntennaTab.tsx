@@ -15,6 +15,7 @@ import {
   AntennaHeightType,
   IgsOrbitInfo,
   IgsSp3File,
+  IgsClkFile,
   JobConfig,
 } from '../types/gnss';
 import { QcSkyplotTab } from './QcSkyplotTab';
@@ -35,6 +36,7 @@ import {
   IonoParameters,
   Sp3OrbitData,
   parseFullSp3File,
+  parseIgsClkSummary,
   parseRinexNavDetailed,
   mergeEphemerisMaps,
 } from '../utils/rinexNavParser';
@@ -53,6 +55,7 @@ import {
   getCachedFilesRecord,
   loadRinexFileFromOpfs,
   saveSp3FileToOpfs,
+  saveClkFileToOpfs,
 } from '../utils/opfsStorage';
 import {
   loadAllAntexTypesFromOpfs,
@@ -92,6 +95,7 @@ import {
   FileCode,
   Sparkles,
   AlertTriangle,
+  Clock,
 } from 'lucide-react';
 
 interface Props {
@@ -113,9 +117,12 @@ interface Props {
   loadedNavFiles?: string[];
   sp3Orbit?: Sp3OrbitData | null;
   loadedSp3File?: IgsSp3File | null;
+  loadedClkFile?: IgsClkFile | null;
   ionoParams?: IonoParameters;
   onSp3Loaded?: (sp3Data: Sp3OrbitData) => void;
   onSp3Removed?: () => void;
+  onClkLoaded?: (clkFile: IgsClkFile) => void;
+  onClkRemoved?: () => void;
   onUploadNavFile?: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onNavFilesParsed?: (
     satellites: Record<string, BroadcastEphemeris[]>,
@@ -146,9 +153,12 @@ export const StationsAntennaTab: React.FC<Props> = ({
   loadedNavFiles = [],
   sp3Orbit = null,
   loadedSp3File: parentLoadedSp3File = null,
+  loadedClkFile: parentLoadedClkFile = null,
   ionoParams,
   onSp3Loaded,
   onSp3Removed,
+  onClkLoaded,
+  onClkRemoved,
   onUploadNavFile: _onUploadNavFile,
   onNavFilesParsed,
   onAtxFilesSaved,
@@ -196,6 +206,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
   // IGS Orbit Product State
   const [localLoadedSp3File, setLocalLoadedSp3File] = useState<IgsSp3File | null>(null);
   const loadedSp3File = parentLoadedSp3File ?? localLoadedSp3File;
+  const [localLoadedClkFile, setLocalLoadedClkFile] = useState<IgsClkFile | null>(null);
+  const loadedClkFile = parentLoadedClkFile ?? localLoadedClkFile;
   const [isRunningSpp, setIsRunningSpp] = useState(false);
   const [isUploadingRinex, setIsUploadingRinex] = useState(false);
 
@@ -570,6 +582,49 @@ export const StationsAntennaTab: React.FC<Props> = ({
       }
     } catch (err: any) {
       setUploadFeedback(`SP3 dosyası okunurken hata oluştu: ${err?.message || err}`);
+    }
+    e.target.value = '';
+  };
+
+  const handleClkUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      let text = '';
+      const isGz = file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip');
+      if (isGz) {
+        const ds = new DecompressionStream('gzip');
+        const stream = file.stream().pipeThrough(ds);
+        text = await new Response(stream).text();
+      } else {
+        text = await file.text();
+      }
+
+      if (!text) {
+        setUploadFeedback('CLK dosya içeriği boş veya okunamadı.');
+        return;
+      }
+
+      const clkStorageName = isGz ? file.name.replace(/\.gz$/i, '') : file.name;
+      const clkFileToSave = isGz
+        ? new File([text], clkStorageName, { type: 'text/plain', lastModified: file.lastModified })
+        : file;
+      const summary = parseIgsClkSummary(text, clkStorageName, clkFileToSave.size);
+      if (summary) {
+        await saveClkFileToOpfs(clkFileToSave).catch(() => {});
+        setLocalLoadedClkFile(summary);
+        if (onClkLoaded) onClkLoaded(summary);
+        setUploadFeedback(
+          `IGS Uydu Saat Dosyası (.CLK) yüklendi: ${clkStorageName}${
+            summary.satelliteCount ? ` (${summary.satelliteCount} uydu)` : ''
+          }. SP3 ile birlikte hassas yörünge+saat çözümünde kullanılacaktır.`
+        );
+      } else {
+        setUploadFeedback('Geçerli bir IGS / RINEX uydu saat (.CLK) dosyası tespit edilemedi.');
+      }
+    } catch (err: any) {
+      setUploadFeedback(`CLK dosyası okunurken hata oluştu: ${err?.message || err}`);
     }
     e.target.value = '';
   };
@@ -1011,51 +1066,92 @@ export const StationsAntennaTab: React.FC<Props> = ({
               </div>
               <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
                 {loadedSp3File
-                  ? `${loadedSp3File.fileName} aktif. RTKLIB baz çözümünde hassas yörünge olarak kullanılır.`
+                  ? `${loadedSp3File.fileName} aktif${loadedClkFile ? ` · CLK: ${loadedClkFile.fileName}` : ' · CLK önerilir'}.`
                   : igsOrbitInfo
-                  ? `Hafta: ${igsOrbitInfo.gpsWeek}-${igsOrbitInfo.dayOfWeek} (DOY ${igsOrbitInfo.doy}). SP3 isteğe bağlıdır; yoksa yayın efemerisi (NAV) kullanılır.`
-                  : 'İsteğe bağlı hassas yörünge (.SP3 / .sp3.gz) dosyasını yükleyebilirsiniz.'}
+                  ? `Hafta: ${igsOrbitInfo.gpsWeek}-${igsOrbitInfo.dayOfWeek} (DOY ${igsOrbitInfo.doy}). SP3+CLK isteğe bağlıdır; yoksa yayın efemerisi (NAV) kullanılır.`
+                  : 'İsteğe bağlı hassas yörünge (.SP3) ve uydu saati (.CLK) dosyalarını yükleyebilirsiniz.'}
               </p>
             </div>
           </div>
 
-          <div className="pt-3 mt-3 border-t border-slate-100 flex items-center gap-1.5 flex-wrap">
-            {loadedSp3File ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setLocalLoadedSp3File(null);
-                  if (onSp3Removed) onSp3Removed();
-                }}
-                className="flex-1 py-2 px-2 text-[11px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 text-center"
-                title={`Yüklü SP3 dosyasını kaldır: ${loadedSp3File.fileName}`}
-              >
-                <Trash2 className="w-3 h-3" />
-                <span>.SP3 Kaldır</span>
-              </button>
-            ) : (
-              <label className="flex-1 py-2 px-2 text-[11px] font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-lg shadow-xs transition cursor-pointer flex items-center justify-center gap-1.5 text-center">
-                <Satellite className="w-3 h-3 text-amber-400" />
-                <span>.SP3 / .gz Yükle</span>
-                <input
-                  type="file"
-                  accept=".sp3,.eph,.SP3,.gz,.Z"
-                  onChange={handleSp3Upload}
-                  className="hidden"
-                />
-              </label>
-            )}
-            {igsOrbitInfo && (
-              <a
-                href={igsOrbitInfo.cddisUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="py-2 px-2 text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg transition inline-flex items-center gap-1"
-                title={`NASA EarthData (CDDIS) ${igsOrbitInfo.productName} indir`}
-              >
-                <Download className="w-3 h-3 text-amber-700" />
-              </a>
-            )}
+          <div className="pt-3 mt-3 border-t border-slate-100 space-y-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {loadedSp3File ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalLoadedSp3File(null);
+                    if (onSp3Removed) onSp3Removed();
+                  }}
+                  className="flex-1 py-2 px-2 text-[11px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 text-center"
+                  title={`Yüklü SP3 dosyasını kaldır: ${loadedSp3File.fileName}`}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>.SP3 Kaldır</span>
+                </button>
+              ) : (
+                <label className="flex-1 py-2 px-2 text-[11px] font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-lg shadow-xs transition cursor-pointer flex items-center justify-center gap-1.5 text-center">
+                  <Satellite className="w-3 h-3 text-amber-400" />
+                  <span>.SP3 / .gz Yükle</span>
+                  <input
+                    type="file"
+                    accept=".sp3,.eph,.SP3,.gz,.Z"
+                    onChange={handleSp3Upload}
+                    className="hidden"
+                  />
+                </label>
+              )}
+              {igsOrbitInfo && (
+                <a
+                  href={igsOrbitInfo.cddisUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="py-2 px-2 text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg transition inline-flex items-center gap-1"
+                  title={`NASA EarthData (CDDIS) ${igsOrbitInfo.productName} indir`}
+                >
+                  <Download className="w-3 h-3 text-amber-700" />
+                </a>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {loadedClkFile ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalLoadedClkFile(null);
+                    if (onClkRemoved) onClkRemoved();
+                  }}
+                  className="flex-1 py-1.5 px-2 text-[11px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 text-center"
+                  title={`Yüklü CLK dosyasını kaldır: ${loadedClkFile.fileName}`}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>.CLK Kaldır</span>
+                </button>
+              ) : (
+                <label className="flex-1 py-1.5 px-2 text-[11px] font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 text-center">
+                  <Clock className="w-3 h-3 text-sky-600" />
+                  <span>.CLK / .gz Yükle</span>
+                  <input
+                    type="file"
+                    accept=".clk,.CLK,.gz,.Z"
+                    onChange={handleClkUpload}
+                    className="hidden"
+                  />
+                </label>
+              )}
+              {igsOrbitInfo && (
+                <a
+                  href={`${igsOrbitInfo.ignFolderUrl || `https://igs.ign.fr/pub/igs/products/${igsOrbitInfo.gpsWeek}/`}${igsOrbitInfo.clkName}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="py-1.5 px-2 text-[11px] font-bold bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 rounded-lg transition inline-flex items-center gap-1"
+                  title={`IGN açık arşivinden ${igsOrbitInfo.clkName} indir (üyelik gerektirmez)`}
+                >
+                  <Download className="w-3 h-3 text-sky-700" />
+                </a>
+              )}
+            </div>
           </div>
         </div>
       </div>

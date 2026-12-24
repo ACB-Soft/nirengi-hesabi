@@ -14,6 +14,7 @@ import {
   LoopClosure,
   AdjustmentResult,
   IgsSp3File,
+  IgsClkFile,
   WorkerProgressMessage,
 } from './types/gnss';
 import {
@@ -62,6 +63,7 @@ import {
   parseRinexNavDetailed,
   mergeEphemerisMaps,
   parseFullSp3File,
+  parseIgsClkSummary,
 } from './utils/rinexNavParser';
 import {
   saveRinexFileToOpfs,
@@ -69,8 +71,11 @@ import {
   loadAtxFileFromOpfs,
   loadSp3FileFromOpfs,
   deleteSp3FileFromOpfs,
+  loadClkFileFromOpfs,
+  deleteClkFileFromOpfs,
   listRinexFilesInOpfs,
   listSp3FilesInOpfs,
+  listClkFilesInOpfs,
   listAtxFilesInOpfs,
 } from './utils/opfsStorage';
 import {
@@ -220,6 +225,7 @@ export default function App() {
   const [navFileRefs, setNavFileRefs] = useState<ProjectNavFileRef[]>(() => initialSession?.navFiles || []);
   const [sp3Orbit, setSp3Orbit] = useState<Sp3OrbitData | null>(null);
   const [loadedSp3File, setLoadedSp3File] = useState<IgsSp3File | null>(() => initialSession?.loadedSp3File || null);
+  const [loadedClkFile, setLoadedClkFile] = useState<IgsClkFile | null>(() => initialSession?.loadedClkFile || null);
   const [uploadedAtxFiles, setUploadedAtxFiles] = useState<string[]>(() => initialSession?.uploadedAtxFiles || []);
   const [ionoParams, setIonoParams] = useState<IonoParameters | undefined>(undefined);
   const [isWorkerProcessing, setIsWorkerProcessing] = useState<boolean>(false);
@@ -430,6 +436,7 @@ export default function App() {
         {
           navFileNames: loadedNavFiles,
           sp3FileNames: loadedSp3File ? [loadedSp3File.fileName] : [],
+          clkFileNames: loadedClkFile ? [loadedClkFile.fileName] : [],
           atxFileName: mergedAtx.atxFileName,
           elevationMaskDeg: config.elevationMask,
           systems:
@@ -663,6 +670,36 @@ export default function App() {
     );
   };
 
+  const handleClkLoaded = (clkFile: IgsClkFile) => {
+    setLoadedClkFile(clkFile);
+    showToast(
+      `IGS Uydu Saat Dosyası (.CLK) yüklendi: ${clkFile.fileName}${
+        clkFile.satelliteCount ? ` (${clkFile.satelliteCount} uydu)` : ''
+      }`
+    );
+  };
+
+  const handleClkRemoved = async () => {
+    const fileName = loadedClkFile?.fileName;
+    setLoadedClkFile(null);
+    try {
+      const existing = await listClkFilesInOpfs();
+      const targets = new Set<string>(existing);
+      if (fileName) {
+        targets.add(fileName);
+        targets.add(fileName.replace(/\.gz$/i, ''));
+      }
+      await Promise.all(Array.from(targets).map((name) => deleteClkFileFromOpfs(name)));
+    } catch {
+      // ignore storage cleanup errors
+    }
+    showToast(
+      fileName
+        ? `IGS Uydu Saat Dosyası (.CLK) kaldırıldı: ${fileName}`
+        : 'IGS Uydu Saat Dosyası (.CLK) kaldırıldı.'
+    );
+  };
+
   const handleUpdateStationsBatch = (updatedMap: Record<string, Station>) => {
     setStations((prev) => ({ ...prev, ...updatedMap }));
   };
@@ -727,6 +764,7 @@ export default function App() {
     setNavFileRefs([]);
     setSp3Orbit(null);
     setLoadedSp3File(null);
+    setLoadedClkFile(null);
     setUploadedAtxFiles([]);
     void listAtxFilesInOpfs()
       .then((storedAtx) => {
@@ -830,6 +868,39 @@ export default function App() {
       }
     }
 
+    // 2b. Rehydrate IGS Satellite Clock (.CLK)
+    const clkCandidateNames: string[] = [];
+    const clkMeta = project.data?.loadedClkFile;
+    if (clkMeta?.fileName) {
+      clkCandidateNames.push(clkMeta.fileName);
+      clkCandidateNames.push(clkMeta.fileName.replace(/\.gz$/i, ''));
+    }
+    try {
+      const storedClkList = await listClkFilesInOpfs();
+      for (const c of storedClkList) {
+        if (!clkCandidateNames.includes(c)) {
+          clkCandidateNames.push(c);
+        }
+      }
+    } catch {
+      // Ignore
+    }
+
+    for (const name of clkCandidateNames) {
+      const clkFile = await loadClkFileFromOpfs(name);
+      if (clkFile) {
+        try {
+          const parsedClk = parseIgsClkSummary(await clkFile.text(), clkFile.name, clkFile.size);
+          if (parsedClk) {
+            setLoadedClkFile(parsedClk);
+            break;
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
     // 3. Rehydrate custom ATX antenna calibrations if any
     try {
       const storedAtx = await listAtxFilesInOpfs();
@@ -867,6 +938,7 @@ export default function App() {
         adjustmentResult: session?.adjustmentResult || adjustmentResult,
         navFiles: session?.navFiles || navFileRefs,
         loadedSp3File: session?.loadedSp3File || loadedSp3File,
+        loadedClkFile: session?.loadedClkFile || loadedClkFile,
         uploadedAtxFiles: session?.uploadedAtxFiles || uploadedAtxFiles,
       },
     };
@@ -879,6 +951,7 @@ export default function App() {
       Object.keys(stations).length > 0 ||
       navFileRefs.length > 0 ||
       !!loadedSp3File ||
+      !!loadedClkFile ||
       baselines.length > 0;
 
     if (!hasData) return;
@@ -895,6 +968,7 @@ export default function App() {
         adjustmentResult,
         navFiles: navFileRefs,
         loadedSp3File,
+        loadedClkFile,
         uploadedAtxFiles,
       };
       saveActiveSession(sessionData);
@@ -911,6 +985,7 @@ export default function App() {
     adjustmentResult,
     navFileRefs,
     loadedSp3File,
+    loadedClkFile,
     uploadedAtxFiles,
   ]);
 
@@ -936,6 +1011,7 @@ export default function App() {
       setNavFileRefs(savedRefs);
       setLoadedNavFiles(savedRefs.map((r) => r.fileName));
       setLoadedSp3File(project.data.loadedSp3File || null);
+      setLoadedClkFile(project.data.loadedClkFile || null);
       setUploadedAtxFiles(project.data.uploadedAtxFiles || []);
 
       const sessionToSave: ActiveSessionData = {
@@ -952,6 +1028,7 @@ export default function App() {
         adjustmentResult: project.data?.adjustmentResult || project.data?.unconstrainedResult || null,
         navFiles: savedRefs,
         loadedSp3File: project.data?.loadedSp3File || null,
+        loadedClkFile: project.data?.loadedClkFile || null,
         uploadedAtxFiles: project.data?.uploadedAtxFiles || [],
       };
       saveActiveSession(sessionToSave);
@@ -1079,6 +1156,7 @@ export default function App() {
         adjustmentResult,
         navFiles: navFileRefs,
         loadedSp3File,
+        loadedClkFile,
         uploadedAtxFiles,
       },
     };
@@ -1305,9 +1383,12 @@ export default function App() {
             loadedNavFiles={loadedNavFiles}
             sp3Orbit={sp3Orbit}
             loadedSp3File={loadedSp3File}
+            loadedClkFile={loadedClkFile}
             ionoParams={ionoParams}
             onSp3Loaded={handleSp3Loaded}
             onSp3Removed={handleSp3Removed}
+            onClkLoaded={handleClkLoaded}
+            onClkRemoved={handleClkRemoved}
             onUploadNavFile={handleUploadNavFile}
             onNavFilesParsed={handleNavFilesParsed}
             onAtxFilesSaved={handleAtxFilesSaved}
@@ -1323,6 +1404,7 @@ export default function App() {
             ephemerisMap={ephemerisMap}
             sp3Orbit={sp3Orbit}
             loadedSp3File={loadedSp3File}
+            loadedClkFile={loadedClkFile}
             loadedNavFiles={loadedNavFiles}
             uploadedAtxFiles={uploadedAtxFiles}
             baselineFailures={baselineFailures}
@@ -1337,6 +1419,8 @@ export default function App() {
             onGenerateBaselines={handleGenerateBaselinesFromPoints}
             onSp3Loaded={handleSp3Loaded}
             onSp3Removed={handleSp3Removed}
+            onClkLoaded={handleClkLoaded}
+            onClkRemoved={handleClkRemoved}
             onUploadAtxFile={handleGlobalAtxUpload}
             onNavigateTab={(tab) => setActiveTab(tab as TabKey)}
             isWorkerProcessing={isWorkerProcessing}

@@ -68,6 +68,9 @@ export function summarizePos(text: string): RtklibPosSummary {
   let fixCount = 0;
   let floatCount = 0;
   let firstTime: string | undefined;
+  let lastTime: string | undefined;
+  let minSec = Infinity;
+  let maxSec = -Infinity;
   let maxNs = 0;
   for (const line of text.split(/\r?\n/)) {
     if (line.startsWith('%')) {
@@ -79,11 +82,24 @@ export function summarizePos(text: string): RtklibPosSummary {
     epochCount++;
     if (ep.q === 1) fixCount++;
     else if (ep.q === 2) floatCount++;
-    if (!firstTime) firstTime = ep.time;
+    const sec = posTimeToSeconds(ep.time);
+    if (Number.isFinite(sec)) {
+      if (sec < minSec) {
+        minSec = sec;
+        firstTime = ep.time;
+      }
+      if (sec > maxSec) {
+        maxSec = sec;
+        lastTime = ep.time;
+      }
+    } else if (!firstTime) {
+      firstTime = ep.time;
+      lastTime = ep.time;
+    }
     if (ep.ns > maxNs) maxNs = ep.ns;
     final = ep;
   }
-  return { final, epochCount, fixCount, floatCount, firstTime, lastTime: final?.time, maxNs, header };
+  return { final, epochCount, fixCount, floatCount, firstTime, lastTime: lastTime ?? final?.time, maxNs, header };
 }
 
 /** "yyyy/mm/dd hh:mm:ss.sss" (GPST) -> saniye (Unix tabanlı, sadece fark hesabı için) */

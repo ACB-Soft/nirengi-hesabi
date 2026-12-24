@@ -426,6 +426,13 @@ export interface IgsSp3File {
   intervalSec?: number;
 }
 
+export interface IgsClkFile {
+  fileName: string;
+  sizeBytes: number;
+  satelliteCount?: number;
+  rinexVersion?: string;
+}
+
 export interface RinexHeaderMetadata {
   fileName: string;
   fileSizeBytes: number;

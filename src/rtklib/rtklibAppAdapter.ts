@@ -11,6 +11,7 @@ import { computeCommonOverlapMinutes } from '../utils/gnssQcGates';
 import {
   getCachedFilesRecord,
   loadAtxFileFromOpfs,
+  loadClkFileFromOpfs,
   loadRinexFileFromOpfs,
   loadSp3FileFromOpfs,
 } from '../utils/opfsStorage';
@@ -24,6 +25,8 @@ export interface RtklibNetworkOptions extends RtklibStaticOptions {
   navFileNames: string[];
   /** OPFS'e kaydedilmiş SP3 dosya adları (isteğe bağlı ama önerilir) */
   sp3FileNames?: string[];
+  /** OPFS'e kaydedilmiş IGS uydu saat (.CLK) dosya adları (SP3 ile birlikte önerilir) */
+  clkFileNames?: string[];
   /** OPFS'e kaydedilmiş ANTEX dosya adı (igs20.atx önerilir) */
   atxFileName?: string;
   /** Ortak gözlem süresi bundan kısa olan çiftler için baz kurulmaz (dk). */
@@ -124,7 +127,7 @@ export function toBaselineVector(
     commonEpochs: r.epochs,
     tideCorrectionApplied: tide,
     diagnostics:
-      `RTKLIB-EX 2.5.1 (WASM) · ${r.status} · ratio=${r.ratio.toFixed(1)} · FIX epok oranı %${r.fixedEpochPct.toFixed(0)}` +
+      `RTKLIB-EX 2.5.1 (WASM · combined) · ${r.status} · ratio=${r.ratio.toFixed(1)} · FIX epok oranı %${r.fixedEpochPct.toFixed(0)}` +
       (r.warnings.length ? ` · Uyarı: ${r.warnings.join(' ')}` : ''),
   };
 }
@@ -174,6 +177,15 @@ export async function batchProcessNetworkBaselinesRtklib(
     } else warnings.push(`SP3 dosyası okunamadı: ${name}`);
   }
 
+  const clk: RtklibFileRef[] = [];
+  for (const name of opts.clkFileNames ?? []) {
+    const data = await fileBytes(await loadClkFileFromOpfs(name));
+    if (data) {
+      files[`clk:${name}`] = data;
+      clk.push({ key: `clk:${name}`, name });
+    } else warnings.push(`CLK dosyası okunamadı: ${name}`);
+  }
+
   let antex: RtklibFileRef | undefined;
   if (opts.atxFileName) {
     const data = await fileBytes(await loadAtxFileFromOpfs(opts.atxFileName));
@@ -206,6 +218,7 @@ export async function batchProcessNetworkBaselinesRtklib(
       rover: { name: p.to.name, obs: toObs, antenna: stationAntenna(p.to), positionXyz: xyzOf(p.to) },
       nav,
       sp3: sp3.length ? sp3 : undefined,
+      clk: clk.length ? clk : undefined,
       antex,
       options: opts,
       allowMissingAntenna: opts.allowMissingAntenna,
