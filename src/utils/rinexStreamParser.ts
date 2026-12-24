@@ -65,6 +65,8 @@ export interface FullRinexObservationResult {
   headerEndByte: number;
   epochs: ParsedRinexObsEpoch[];
   rawFileEpochs: number;
+  firstRawEpoch?: { absGpsSec: number; timestamp: string };
+  lastRawEpoch?: { absGpsSec: number; timestamp: string };
 }
 
 /**
@@ -790,11 +792,13 @@ export async function parseFullRinexObservations(
   const { headerText, headerEndByte } = await readRinexHeaderChunk(file);
   const metadata = parseRinexHeaderMetadata(headerText, file.name, file.size);
   const isRinex3 = metadata.rinexVersion.startsWith('3') || metadata.rinexVersion.startsWith('4');
-  const maxEpochs = options?.maxEpochs ?? 2500;
+  const maxEpochs = options?.maxEpochs ?? Infinity;
   const minIntervalSec = options?.minIntervalSec ?? 0;
 
   const epochs: ParsedRinexObsEpoch[] = [];
   let rawFileEpochs = 0;
+  let firstRawEpoch: { absGpsSec: number; timestamp: string } | undefined;
+  let lastRawEpoch: { absGpsSec: number; timestamp: string } | undefined;
   let firstTAbs: number | null = null;
   let lastKeptTAbs = -Infinity;
 
@@ -874,7 +878,14 @@ export async function parseFullRinexObservations(
         }
 
         const gt = dateToGpsTime(yr, mo, da, hr, mi, se);
+        const ts = `${yr}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')} ${String(hr).padStart(2, '0')}:${String(mi).padStart(2, '0')}:${String(Math.floor(se)).padStart(2, '0')}`;
         rawFileEpochs++;
+        if (!firstRawEpoch || gt.absGpsSec < firstRawEpoch.absGpsSec) {
+          firstRawEpoch = { absGpsSec: gt.absGpsSec, timestamp: ts };
+        }
+        if (!lastRawEpoch || gt.absGpsSec > lastRawEpoch.absGpsSec) {
+          lastRawEpoch = { absGpsSec: gt.absGpsSec, timestamp: ts };
+        }
         const keepThisEpoch = minIntervalSec <= 0 || gt.absGpsSec - lastKeptTAbs >= minIntervalSec - 1e-3;
         if (keepThisEpoch) lastKeptTAbs = gt.absGpsSec;
 
@@ -883,7 +894,7 @@ export async function parseFullRinexObservations(
 
         currentEpoch = {
           absGpsSec: gt.absGpsSec,
-          timestamp: `${yr}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')} ${String(hr).padStart(2, '0')}:${String(mi).padStart(2, '0')}:${String(Math.floor(se)).padStart(2, '0')}`,
+          timestamp: ts,
           flag,
           clockOffsetSec: clockOffsetSec !== undefined && !isNaN(clockOffsetSec) ? clockOffsetSec : undefined,
           nsats,
@@ -969,6 +980,19 @@ export async function parseFullRinexObservations(
       }
     } else {
       // RINEX 2.xx parsing
+      // Check for RINEX 2 continuation of satellite list on epoch header BEFORE skipping observation lines
+      if (currentEpoch && currentEpoch.flag <= 1 && currentEpoch.r2NeedHeaderSats > 0) {
+        const satSlice = line.substring(32, 68);
+        for (let pos = 0; pos < satSlice.length && currentEpoch.r2NeedHeaderSats > 0; pos += 3) {
+          const tok = satSlice.substring(pos, pos + 3).trim();
+          if (tok) {
+            currentEpoch.satQueue.push(tok);
+            currentEpoch.r2NeedHeaderSats--;
+          }
+        }
+        return;
+      }
+
       if (currentEpoch && currentEpoch.skipLinesRemaining > 0) {
         currentEpoch.skipLinesRemaining--;
         if (
@@ -995,19 +1019,6 @@ export async function parseFullRinexObservations(
                 metadata.heightTypeSource = 'RINEX_COMMENT';
               }
             }
-          }
-        }
-        return;
-      }
-
-      // Check for RINEX 2 continuation of satellite list on epoch header
-      if (currentEpoch && currentEpoch.r2NeedHeaderSats > 0) {
-        const satSlice = line.substring(32, 68);
-        for (let pos = 0; pos < satSlice.length && currentEpoch.r2NeedHeaderSats > 0; pos += 3) {
-          const tok = satSlice.substring(pos, pos + 3).trim();
-          if (tok) {
-            currentEpoch.satQueue.push(tok);
-            currentEpoch.r2NeedHeaderSats--;
           }
         }
         return;
@@ -1048,7 +1059,14 @@ export async function parseFullRinexObservations(
         }
 
         const gt = dateToGpsTime(yr, mo, da, hr, mi, se);
+        const ts = `${yr}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')} ${String(hr).padStart(2, '0')}:${String(mi).padStart(2, '0')}:${String(Math.floor(se)).padStart(2, '0')}`;
         rawFileEpochs++;
+        if (!firstRawEpoch || gt.absGpsSec < firstRawEpoch.absGpsSec) {
+          firstRawEpoch = { absGpsSec: gt.absGpsSec, timestamp: ts };
+        }
+        if (!lastRawEpoch || gt.absGpsSec > lastRawEpoch.absGpsSec) {
+          lastRawEpoch = { absGpsSec: gt.absGpsSec, timestamp: ts };
+        }
         const keepThisEpoch = minIntervalSec <= 0 || gt.absGpsSec - lastKeptTAbs >= minIntervalSec - 1e-3;
         if (keepThisEpoch) lastKeptTAbs = gt.absGpsSec;
 
@@ -1064,7 +1082,7 @@ export async function parseFullRinexObservations(
 
         currentEpoch = {
           absGpsSec: gt.absGpsSec,
-          timestamp: `${yr}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')} ${String(hr).padStart(2, '0')}:${String(mi).padStart(2, '0')}:${String(Math.floor(se)).padStart(2, '0')}`,
+          timestamp: ts,
           flag,
           clockOffsetSec: clockOffsetSec !== undefined && !isNaN(clockOffsetSec) ? clockOffsetSec : undefined,
           nsats,
@@ -1131,12 +1149,14 @@ export async function parseFullRinexObservations(
     headerEndByte,
     epochs,
     rawFileEpochs,
+    firstRawEpoch,
+    lastRawEpoch,
   };
 }
 
 /**
- * Samples observation epochs from the file body to build a lightweight satellite tracking timeline
- * for the Occupation View & QC Modal using real parsed epochs and real SNR/multipath metrics.
+ * Samples observation epochs from the file body to build a satellite tracking timeline
+ * for the Occupation View & QC Modal using real parsed epochs across the ENTIRE file.
  */
 export async function sampleRinexObservations(
   file: File,
@@ -1144,7 +1164,7 @@ export async function sampleRinexObservations(
   metadata: RinexHeaderMetadata
 ): Promise<Partial<RinexOccupation>> {
   const fullObs = await parseFullRinexObservations(file, {
-    maxEpochs: 1200,
+    maxEpochs: Infinity,
     minIntervalSec: metadata.intervalSec && metadata.intervalSec >= 15 ? 0 : 15,
   });
 
@@ -1181,8 +1201,10 @@ export async function sampleRinexObservations(
     if (dt > 0 && dt <= 300) inferredInterval = dt;
   }
 
-  const firstAbs = parsedEpochs[0].absGpsSec;
-  const lastAbs = parsedEpochs[parsedEpochs.length - 1].absGpsSec;
+  const firstAbs = fullObs.firstRawEpoch?.absGpsSec ?? parsedEpochs[0].absGpsSec;
+  const lastAbs = fullObs.lastRawEpoch?.absGpsSec ?? parsedEpochs[parsedEpochs.length - 1].absGpsSec;
+  const firstTimestamp = fullObs.firstRawEpoch?.timestamp ?? parsedEpochs[0].timestamp;
+  const lastTimestamp = fullObs.lastRawEpoch?.timestamp ?? parsedEpochs[parsedEpochs.length - 1].timestamp;
   const durationSeconds = Math.max(0, lastAbs - firstAbs);
 
   const satTracker = new Map<string, {
@@ -1333,18 +1355,26 @@ export async function sampleRinexObservations(
   const observedRawEpochs = fullObs.rawFileEpochs > 0 ? fullObs.rawFileEpochs : parsedEpochs.length;
   const completenessPct = Math.min(100, Math.round((observedRawEpochs / expectedRawEpochs) * 1000) / 10);
 
+  const sampledEpochRecords =
+    epochRecords.length <= 600
+      ? epochRecords
+      : Array.from({ length: 600 }, (_, i) => {
+          const idx = Math.round((i * (epochRecords.length - 1)) / 599);
+          return epochRecords[idx];
+        });
+
   return {
     satellites,
-    epochRecords: epochRecords.slice(0, 600),
-    totalEpochs: parsedEpochs.length,
+    epochRecords: sampledEpochRecords,
+    totalEpochs: observedRawEpochs,
     rawFileEpochs: observedRawEpochs,
     completenessPct,
     totalCycleSlips,
     hasDualFreq,
     firstEpochSec: firstAbs,
     lastEpochSec: lastAbs,
-    firstEpochDate: parsedEpochs[0].timestamp + ' GPS',
-    lastEpochDate: parsedEpochs[parsedEpochs.length - 1].timestamp + ' GPS',
+    firstEpochDate: firstTimestamp + ' GPS',
+    lastEpochDate: lastTimestamp + ' GPS',
     durationSeconds,
     intervalSeconds: inferredInterval,
     constellations: Array.from(foundConstellations),
