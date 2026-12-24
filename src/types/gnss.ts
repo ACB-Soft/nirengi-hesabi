@@ -406,6 +406,7 @@ export interface IgsOrbitInfo {
   ignFolderUrl?: string;
   bkgUrl: string;
   bkgFolderUrl?: string;
+  bkgAcFolderUrl?: string;
   latencyDays: number;
   accuracyEstimate: string;
   recommendationText: string;

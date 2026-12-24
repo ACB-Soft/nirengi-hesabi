@@ -32,7 +32,10 @@ export function getIgsProductDetails(dateStr?: string, epochDecimal?: number): I
   let timeMs = 0;
   if (dateStr) {
     const cleaned = dateStr.replace(' GPS', '').replace(' (Dosya uzantısından)', '').trim();
-    const d = new Date(cleaned);
+    const isoCandidate = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(cleaned) && !/[Zz]|[+-]\d{2}:?\d{2}$/.test(cleaned)
+      ? cleaned.replace(' ', 'T') + 'Z'
+      : cleaned;
+    const d = new Date(isoCandidate);
     if (!isNaN(d.getTime())) {
       timeMs = d.getTime();
     }
@@ -88,12 +91,13 @@ export function getIgsProductDetails(dateStr?: string, epochDecimal?: number): I
     productType = 'ULTRA_RAPID';
     legacyPrefix = 'igu';
     modernPrefix = 'IGS0OPSULT';
-    clkPrefix = 'IGS0OPSULT';
+    // Note: IGS Ultra-Rapid does not publish a standalone .CLK file; standalone clocks start at Rapid (IGS0OPSRAP)
+    clkPrefix = 'IGS0OPSRAP';
     durationStr = '02D';
     samplingStr = '15M';
-    clkSamplingStr = '15M';
+    clkSamplingStr = '05M';
     accuracyEstimate = '< 5.0 cm (Hızlı Ön Çözüm)';
-    recommendationText = 'Gözlem çok yeni (< 2 gün). IGS Ultra-Rapid (IGU) ürünü kullanılabilir.';
+    recommendationText = 'Gözlem çok yeni (< 2 gün). IGS Ultra-Rapid (IGU) SP3 veya ~17 saat gecikmeli Rapid (IGR) SP3/CLK ürünü kullanılabilir.';
   } else if (diffDaysFromNow < 13) {
     productType = 'RAPID';
     legacyPrefix = 'igr';
@@ -108,30 +112,29 @@ export function getIgsProductDetails(dateStr?: string, epochDecimal?: number): I
 
   // IGS Long Product Filenames standard (adopted since GPS Week 2238 / Nov 27, 2022):
   // Format: {AC}0{TYPE}{SOL}_{YYYY}{DDD}0000_{DUR}_{SMP}_{CONTENT}.{EXT}.gz
-  // e.g. for GPS Week 2416, 2026-04-30 (DOY 120):
-  // Final: IGS0OPSFIN_20261200000_01D_15M_ORB.SP3.gz
   const isModernIgs = week >= 2238;
   const modernName = `${modernPrefix}_${year}${doyStr}0000_${durationStr}_${samplingStr}_ORB.SP3.gz`;
-  const modernClkName = `${clkPrefix}_${year}${doyStr}0000_${durationStr}_${clkSamplingStr}_CLK.CLK.gz`;
+  const clkDurationStr = productType === 'ULTRA_RAPID' ? '01D' : durationStr;
+  const modernClkName = `${clkPrefix}_${year}${doyStr}0000_${clkDurationStr}_${clkSamplingStr}_CLK.CLK.gz`;
   const legacySp3Name = productType === 'ULTRA_RAPID' ? `igu${week}${dayOfWeek}_18.sp3.Z` : `${legacyPrefix}${week}${dayOfWeek}.sp3.Z`;
-  const legacyClkName = productType === 'ULTRA_RAPID' ? `igu${week}${dayOfWeek}_18.clk.Z` : `${legacyPrefix}${week}${dayOfWeek}.clk.Z`;
+  const legacyClkName = productType === 'ULTRA_RAPID' ? `igr${week}${dayOfWeek}.clk.Z` : `${legacyPrefix}${week}${dayOfWeek}.clk.Z`;
 
   const productName = isModernIgs ? modernName : legacySp3Name;
   const legacyName = legacySp3Name;
   const clkName = isModernIgs ? modernClkName : legacyClkName;
 
-  // CDDIS / IGN / BKG URL patterns
-  // CDDIS direct download URL and folder archive URL
+  // BKG (Germany) - Active open public HTTPS mirror, NO Earthdata login required
+  const bkgUrl = `https://igs.bkg.bund.de/root_ftp/IGS/products/${week}/${productName}`;
+  const bkgFolderUrl = `https://igs.bkg.bund.de/root_ftp/IGS/products/${week}/`;
+  const bkgAcFolderUrl = `https://igs.bkg.bund.de/root_ftp/IGSac/products/${week}/`;
+
+  // CDDIS (NASA) - Primary global archive (requires free NASA Earthdata login)
   const cddisUrl = `https://cddis.nasa.gov/archive/gnss/products/${week}/${productName}`;
   const cddisFolderUrl = `https://cddis.nasa.gov/archive/gnss/products/${week}/`;
 
-  // IGN (France) - Open public mirror, NO Earthdata login required
-  const ignUrl = `https://igs.ign.fr/pub/igs/products/${week}/${productName}`;
-  const ignFolderUrl = `https://igs.ign.fr/pub/igs/products/${week}/`;
-
-  // BKG (Germany) - Open public mirror, NO Earthdata login required
-  const bkgUrl = `https://igs.bkg.bund.de/root_ftp/IGS/products/${week}/${productName}`;
-  const bkgFolderUrl = `https://igs.bkg.bund.de/root_ftp/IGS/products/${week}/`;
+  // Legacy IGN reference kept for type compatibility (igs.ign.fr is frequently unreachable)
+  const ignUrl = bkgUrl;
+  const ignFolderUrl = bkgFolderUrl;
 
   const dateFormatted = obsDate.toISOString().replace('T', ' ').substring(0, 19) + ' UTC';
 
@@ -151,6 +154,7 @@ export function getIgsProductDetails(dateStr?: string, epochDecimal?: number): I
     ignFolderUrl,
     bkgUrl,
     bkgFolderUrl,
+    bkgAcFolderUrl,
     latencyDays: Math.floor(diffDaysFromNow),
     accuracyEstimate,
     recommendationText,
