@@ -166,11 +166,13 @@ export default function App() {
     if (initialSession?.config) {
       return {
         ...initialSession.config,
+        angleUnit: 'Gon',
         surveyor: initialSession.config.surveyor || savedSurveyor || DEFAULT_CONFIG.surveyor,
       };
     }
     return {
       ...DEFAULT_CONFIG,
+      angleUnit: 'Gon',
       surveyor: savedSurveyor || DEFAULT_CONFIG.surveyor,
     };
   });
@@ -178,11 +180,15 @@ export default function App() {
   configRef.current = config;
 
   const handleChangeConfig = (newConfig: JobConfig) => {
-    if (newConfig.surveyor !== configRef.current.surveyor) {
-      persistSurveyor(newConfig.surveyor);
+    const normalized: JobConfig = {
+      ...newConfig,
+      angleUnit: 'Gon',
+    };
+    if (normalized.surveyor !== configRef.current.surveyor) {
+      persistSurveyor(normalized.surveyor);
     }
-    configRef.current = newConfig;
-    setConfig(newConfig);
+    configRef.current = normalized;
+    setConfig(normalized);
   };
 
   const handleResetConfigDefaults = () => {

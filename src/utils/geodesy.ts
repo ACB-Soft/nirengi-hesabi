@@ -1547,7 +1547,7 @@ export function perform3DNetworkAdjustment(
     const excludedRecords: ExcludedBaselineRecord[] = [];
     const autoExclude = config.autoExcludeOutliers ?? true;
     const maxOutlierPasses = autoExclude ? (config.maxOutlierIterations ?? 5) : 0;
-    const wCrit = config.wCrit || 3.29;
+    const wCrit = Number.isFinite(config.wCrit) && config.wCrit > 0 ? config.wCrit : 3.29;
 
     const fixedStationIds: string[] = [];
     const unknownStationIds: string[] = [...stationKeys];
@@ -2556,7 +2556,7 @@ export function exportAdjustmentToExcel(
     ['Zaman Dilimi', 'GMT+00:00 (UTC / GPS)'],
     ['Koordinat Sistemi', config.crsSystem],
     ['Meridyen (DOM)', `${config.dom}°`],
-    ['Açı Birimi', config.angleUnit],
+    ['Açı Birimi', 'Gon (Grad)'],
     ['Elipsoit', 'GRS80 (a=6378137.0 m, 1/f=298.257222101)'],
     [
       'Dengeleme Modeli',
@@ -2594,6 +2594,14 @@ export function exportAdjustmentToExcel(
     ['Kareler Toplamı [vPv]', adjResult.vPv.toFixed(6)],
     ['Ki-Kare Testi (95% Güven)', adjResult.chiSquareTest.passed ? 'GEÇTİ (Uyumlu)' : 'UYARI (Kritik Aralık Dışı)'],
     ['Baarda w-testi Kaba Hatalar', adjResult.outliers.length > 0 ? adjResult.outliers.join(', ') : 'Kaba Hata Tespit Edilmedi'],
+    ['Yatay Tolerans (a)', `${((config.horizontalTolerance ?? 0.03) * 1000).toFixed(1)} mm (${(config.horizontalTolerance ?? 0.03).toFixed(3)} m)`],
+    ['Dikey Tolerans (σ_H)', `${((config.verticalTolerance ?? 0.05) * 1000).toFixed(1)} mm (${(config.verticalTolerance ?? 0.05).toFixed(3)} m)`],
+    [
+      'Otomatik Kaba Hata Dışlama',
+      (config.autoExcludeOutliers ?? true)
+        ? `Açık (|w| > ${(config.wCrit ?? 3.29).toFixed(2)}, maks. ${config.maxOutlierIterations ?? 5} iterasyon)`
+        : 'Kapalı',
+    ],
     ['Gözlem Epoku', adjResult.observationEpoch !== undefined ? adjResult.observationEpoch.toFixed(4) : '-'],
     ['Yazılım / Motor', adjResult.processingStandards?.software || 'RTKLIB-EX 2.5.1 (WebAssembly)'],
     ['Yörünge ve Fiziksel Modeller', `${adjResult.processingStandards?.orbitSource ?? '—'} | ${adjResult.processingStandards?.tropoModel ?? '—'} | Katı Yer Gelgiti: ${adjResult.processingStandards?.solidEarthTide ? 'Aktif' : 'Kapalı'}`],

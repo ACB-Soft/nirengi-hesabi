@@ -7,7 +7,7 @@
  */
 
 import React from 'react';
-import { JobConfig, CRSSystem, AngleUnit } from '../types/gnss';
+import { JobConfig, CRSSystem } from '../types/gnss';
 import { Compass, RotateCcw, Satellite, ShieldCheck } from 'lucide-react';
 
 interface Props {
@@ -138,15 +138,12 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-slate-600 font-semibold mb-1">Açı Birimi</label>
-                <select
-                  value={config.angleUnit}
-                  onChange={(e) => handleChange('angleUnit', e.target.value as AngleUnit)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-sky-500 font-medium text-slate-800 bg-white"
-                >
-                  <option value="Gon">Gon (Grad)</option>
-                  <option value="Degree">Derece (°)</option>
-                  <option value="DMS">DMS (GG°DD&apos;SS&quot;)</option>
-                </select>
+                <input
+                  type="text"
+                  value="Gon (Grad)"
+                  readOnly
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-semibold text-center"
+                />
               </div>
 
               <div>
@@ -195,7 +192,10 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                   min="0"
                   max="45"
                   value={config.elevationMask}
-                  onChange={(e) => handleChange('elevationMask', parseInt(e.target.value, 10) || 10)}
+                  onChange={(e) => {
+                    const n = parseInt(e.target.value, 10);
+                    handleChange('elevationMask', Number.isFinite(n) ? Math.min(45, Math.max(0, n)) : 10);
+                  }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-800 bg-white"
                 />
                 <span className="text-slate-600 font-bold shrink-0">°</span>
@@ -211,7 +211,10 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                   max="500"
                   step="1"
                   value={config.zwdThresholdKm ?? 15}
-                  onChange={(e) => handleChange('zwdThresholdKm', Math.max(1, parseFloat(e.target.value) || 15))}
+                  onChange={(e) => {
+                    const n = parseFloat(e.target.value);
+                    handleChange('zwdThresholdKm', Number.isFinite(n) ? Math.min(500, Math.max(1, n)) : 15);
+                  }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-800 bg-white"
                 />
                 <span className="text-slate-600 font-semibold shrink-0">km</span>
@@ -230,7 +233,10 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                   max="1440"
                   step="5"
                   value={config.minSessionMinutes ?? 60}
-                  onChange={(e) => handleChange('minSessionMinutes', Math.max(15, parseInt(e.target.value, 10) || 60))}
+                  onChange={(e) => {
+                    const n = parseInt(e.target.value, 10);
+                    handleChange('minSessionMinutes', Number.isFinite(n) ? Math.min(1440, Math.max(15, n)) : 60);
+                  }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-800 bg-white"
                 />
                 <span className="text-slate-600 font-semibold shrink-0">dk</span>
@@ -266,9 +272,13 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                 <div className="flex items-center gap-1.5">
                   <input
                     type="number"
+                    min="0.001"
                     step="0.01"
                     value={config.horizontalTolerance ?? 0.03}
-                    onChange={(e) => handleChange('horizontalTolerance', parseFloat(e.target.value) || 0.03)}
+                    onChange={(e) => {
+                      const n = parseFloat(e.target.value);
+                      handleChange('horizontalTolerance', Number.isFinite(n) && n > 0 ? n : 0.03);
+                    }}
                     className="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-emerald-700 bg-white"
                   />
                   <span className="text-slate-500 font-semibold">m</span>
@@ -280,9 +290,13 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                 <div className="flex items-center gap-1.5">
                   <input
                     type="number"
+                    min="0.001"
                     step="0.01"
                     value={config.verticalTolerance ?? 0.05}
-                    onChange={(e) => handleChange('verticalTolerance', parseFloat(e.target.value) || 0.05)}
+                    onChange={(e) => {
+                      const n = parseFloat(e.target.value);
+                      handleChange('verticalTolerance', Number.isFinite(n) && n > 0 ? n : 0.05);
+                    }}
                     className="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-sky-700 bg-white"
                   />
                   <span className="text-slate-500 font-semibold">m</span>
@@ -312,9 +326,13 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                     <label className="block text-slate-600 font-medium mb-1 text-[11px]">Baarda w-Kritik</label>
                     <input
                       type="number"
+                      min="0.5"
                       step="0.01"
                       value={config.wCrit ?? 3.29}
-                      onChange={(e) => handleChange('wCrit', parseFloat(e.target.value) || 3.29)}
+                      onChange={(e) => {
+                        const n = parseFloat(e.target.value);
+                        handleChange('wCrit', Number.isFinite(n) && n > 0 ? n : 3.29);
+                      }}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-800 bg-white text-xs"
                     />
                   </div>
@@ -325,7 +343,10 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                       min="1"
                       max="10"
                       value={config.maxOutlierIterations ?? 5}
-                      onChange={(e) => handleChange('maxOutlierIterations', parseInt(e.target.value, 10) || 5)}
+                      onChange={(e) => {
+                        const n = parseInt(e.target.value, 10);
+                        handleChange('maxOutlierIterations', Number.isFinite(n) ? Math.min(10, Math.max(1, n)) : 5);
+                      }}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-800 bg-white text-xs"
                     />
                   </div>

@@ -181,6 +181,9 @@ export const ReportExportTab: React.FC<Props> = ({
       reportTxt += `Katı Yer Gelgiti    : ${ps.solidEarthTide ? 'Aktif' : 'Kapalı'}\n`;
       reportTxt += `Anten Kalibrasyonu  : ${ps.antexSource}\n`;
       reportTxt += `Yükseklik Maskesi   : ${ps.elevationMaskDeg} Derece | Min. Oturum: ${ps.minSessionMin} dk\n`;
+      reportTxt += `Açı Birimi          : Gon (Grad)\n`;
+      reportTxt += `Kalite Toleransları : Yatay a ≤ ${((config.horizontalTolerance ?? 0.03) * 1000).toFixed(1)} mm | Düşey σ_H ≤ ${((config.verticalTolerance ?? 0.05) * 1000).toFixed(1)} mm\n`;
+      reportTxt += `Kaba Hata Kontrolü  : ${(config.autoExcludeOutliers ?? true) ? `Otomatik Dışlama Açık (|w| > ${(config.wCrit ?? 3.29).toFixed(2)}, maks. ${config.maxOutlierIterations ?? 5} iterasyon)` : `Otomatik Dışlama Kapalı (|w| ≤ ${(config.wCrit ?? 3.29).toFixed(2)})`}\n`;
       reportTxt += `Gözlem Epoku        : ${adjustmentResult.observationEpoch ? adjustmentResult.observationEpoch.toFixed(4) : '—'}\n\n`;
     }
 
@@ -735,28 +738,31 @@ export const ReportExportTab: React.FC<Props> = ({
                     )}
                   </div>
 
-                  {/* Criteria 3: Max Semi-Major Axis */}
+                  {/* Criteria 3: Max Horizontal & Vertical Precision */}
                   {(() => {
                     const hasFixedDatum = adjustmentResult.fixedStationIds.length > 0;
-                    const maxA = Math.max(
-                      ...Object.values(adjustmentResult.stations)
-                        .filter((s) => !(hasFixedDatum && s.isFixed.x && s.isFixed.y && s.isFixed.z))
-                        .map((s) => s.semiMajor ?? 0),
-                      0
+                    const activeStations = Object.values(adjustmentResult.stations).filter(
+                      (s) => !(hasFixedDatum && s.isFixed.x && s.isFixed.y && s.isFixed.z)
                     );
-                    const maxPassed = maxA <= 30.0;
+                    const horzLimitMm = (Number.isFinite(config.horizontalTolerance) && config.horizontalTolerance > 0 ? config.horizontalTolerance : 0.03) * 1000;
+                    const vertLimitMm = (Number.isFinite(config.verticalTolerance) && config.verticalTolerance > 0 ? config.verticalTolerance : 0.05) * 1000;
+                    const maxA = Math.max(...activeStations.map((s) => s.semiMajor ?? 0), 0);
+                    const maxSigmaH = Math.max(...activeStations.map((s) => s.sigmaH ?? 0), 0);
+                    const maxPassed = maxA <= horzLimitMm && maxSigmaH <= vertLimitMm;
                     return (
                       <div className="p-2.5 rounded-lg border bg-white border-slate-200">
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-semibold text-slate-700">Maks. Hata Elipsi (a)</span>
+                          <span className="font-semibold text-slate-700">Maks. Hata (a / σ_H)</span>
                           <span className={`text-[10px] font-bold ${maxPassed ? 'text-emerald-700' : 'text-rose-700'}`}>
                             {maxPassed ? '● KABUL' : '✖ AŞILDI'}
                           </span>
                         </div>
                         <div className="font-mono tabular-nums text-slate-900 font-bold mt-1">
-                          a_maks = {maxA.toFixed(1)} mm
+                          {maxA.toFixed(1)} / {maxSigmaH.toFixed(1)} mm
                         </div>
-                        <span className="text-[10px] text-slate-500">Tolerans Sınırı: a ≤ 30.0 mm</span>
+                        <span className="text-[10px] text-slate-500">
+                          Sınır: a ≤ {horzLimitMm.toFixed(1)} · σ_H ≤ {vertLimitMm.toFixed(1)} mm
+                        </span>
                       </div>
                     );
                   })()}
@@ -957,7 +963,9 @@ export const ReportExportTab: React.FC<Props> = ({
             <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
               1. Dengelenmiş Nokta Koordinatları, %95 PU ve Hata Elipsleri
             </h3>
-            <span className="text-[10px] text-slate-500 font-mono">Tolerans Sınırı: a &le; 30 mm</span>
+            <span className="text-[10px] text-slate-500 font-mono">
+              Tolerans Sınırı: a &le; {((Number.isFinite(config.horizontalTolerance) && config.horizontalTolerance > 0 ? config.horizontalTolerance : 0.03) * 1000).toFixed(1)} mm · σ_H &le; {((Number.isFinite(config.verticalTolerance) && config.verticalTolerance > 0 ? config.verticalTolerance : 0.05) * 1000).toFixed(1)} mm
+            </span>
           </div>
 
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
@@ -988,7 +996,11 @@ export const ReportExportTab: React.FC<Props> = ({
                   const a = st.semiMajor ?? 0;
                   const b = st.semiMinor ?? 0;
                   const c = st.semiAxisC ?? 0;
-                  const isAccepted = isFixed || a <= 30.0;
+                  const horzLimitMm = (Number.isFinite(config.horizontalTolerance) && config.horizontalTolerance > 0 ? config.horizontalTolerance : 0.03) * 1000;
+                  const vertLimitMm = (Number.isFinite(config.verticalTolerance) && config.verticalTolerance > 0 ? config.verticalTolerance : 0.05) * 1000;
+                  const horzOk = a <= horzLimitMm;
+                  const vertOk = (st.sigmaH ?? 0) <= vertLimitMm;
+                  const isAccepted = isFixed || (horzOk && vertOk);
 
                   const isSlant = st.antenna?.heightType === 'slant';
                   const apcCalc = calculateAntennaPhaseCenterHeight(
@@ -1042,7 +1054,15 @@ export const ReportExportTab: React.FC<Props> = ({
                               : 'bg-amber-100 text-amber-800'
                           }`}
                         >
-                          {isFixed ? 'CORS SABİT' : isAccepted ? 'UYGUN' : 'TOLERANS DIŞI'}
+                          {isFixed
+                            ? 'CORS SABİT'
+                            : isAccepted
+                            ? 'UYGUN'
+                            : !horzOk && !vertOk
+                            ? 'YATAY+DÜŞEY AŞILDI'
+                            : !horzOk
+                            ? 'YATAY AŞILDI'
+                            : 'DÜŞEY AŞILDI'}
                         </span>
                       </td>
                     </tr>

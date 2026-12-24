@@ -677,8 +677,13 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                     const a = st.semiMajor ?? 0;
                     const b = st.semiMinor ?? 0;
                     const c = st.semiAxisC ?? 0;
+                    const sigmaH = st.sigmaH ?? 0;
                     const isSelected = st.id === activeStation?.id;
-                    const isWithinLimit = a <= (config.horizontalTolerance * 1000 || 30);
+                    const horzLimitMm = (Number.isFinite(config.horizontalTolerance) && config.horizontalTolerance > 0 ? config.horizontalTolerance : 0.03) * 1000;
+                    const vertLimitMm = (Number.isFinite(config.verticalTolerance) && config.verticalTolerance > 0 ? config.verticalTolerance : 0.05) * 1000;
+                    const horzOk = a <= horzLimitMm;
+                    const vertOk = sigmaH <= vertLimitMm;
+                    const isWithinLimit = horzOk && vertOk;
 
                     return (
                       <tr
@@ -689,7 +694,7 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                         }`}
                       >
                         <td className="py-2.5 px-3 font-sans text-slate-900 font-semibold">{st.name}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-sky-900">
+                        <td className={`py-2.5 px-3 text-right font-bold ${!isFixed && !horzOk ? 'text-rose-700' : 'text-sky-900'}`}>
                           {isFixed ? '0.0 (Sabit)' : a.toFixed(1)}
                         </td>
                         <td className="py-2.5 px-3 text-right text-slate-700">
@@ -701,16 +706,20 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                         <td className="py-2.5 px-3 text-right text-slate-700">
                           {isFixed ? '—' : (st.ellipseAzimuth ?? 0).toFixed(2)}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-bold text-slate-900">
-                          {isFixed ? '0.0' : (st.sigmaH ?? 0).toFixed(1)}
+                        <td className={`py-2.5 px-3 text-right font-bold ${!isFixed && !vertOk ? 'text-rose-700' : 'text-slate-900'}`}>
+                          {isFixed ? '0.0' : sigmaH.toFixed(1)}
                         </td>
                         <td className="py-2.5 px-3 font-sans text-[11px] font-bold">
                           {isFixed ? (
                             <span className="text-slate-700">● REFERANS</span>
                           ) : isWithinLimit ? (
-                            <span className="text-emerald-700">● &lt; 30 mm (UYGUN)</span>
+                            <span className="text-emerald-700">● UYGUN</span>
+                          ) : !horzOk && !vertOk ? (
+                            <span className="text-rose-700">✖ YATAY + DÜŞEY AŞILDI</span>
+                          ) : !horzOk ? (
+                            <span className="text-rose-700">✖ YATAY AŞILDI</span>
                           ) : (
-                            <span className="text-rose-700">✖ SINIR AŞILDI</span>
+                            <span className="text-rose-700">✖ DÜŞEY AŞILDI</span>
                           )}
                         </td>
                       </tr>
@@ -718,6 +727,9 @@ export const NetworkAdjustmentResultsView: React.FC<Props> = ({
                   })}
                 </tbody>
               </table>
+              <div className="px-3 py-2 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-600 font-mono tabular-nums">
+                Aktif Tolerans Sınırları: Yatay (a) ≤ {((Number.isFinite(config.horizontalTolerance) && config.horizontalTolerance > 0 ? config.horizontalTolerance : 0.03) * 1000).toFixed(1)} mm · Düşey (σ_H) ≤ {((Number.isFinite(config.verticalTolerance) && config.verticalTolerance > 0 ? config.verticalTolerance : 0.05) * 1000).toFixed(1)} mm
+              </div>
             </div>
 
             {/* Interactive SVG Ellipse Visualizer */}
