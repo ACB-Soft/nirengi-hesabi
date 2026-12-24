@@ -27,7 +27,7 @@ interface Props {
 export const QcSkyplotTab: React.FC<Props> = ({
   stations,
   baselines = [],
-  timeZone = 'GMT+3:00',
+  timeZone = 'GMT+00:00',
   onOpenRinexModal,
   selectedStationId,
   onSelectStation,
@@ -120,7 +120,7 @@ export const QcSkyplotTab: React.FC<Props> = ({
                 <span>•</span>
                 <span>{baselines.length} Baz Vektörü</span>
                 <span>•</span>
-                <span>Yerel Saat: {timeZone}</span>
+                <span>Zaman Dilimi: GMT+00:00</span>
               </div>
             )}
           </div>
@@ -129,7 +129,7 @@ export const QcSkyplotTab: React.FC<Props> = ({
 
       <TopconOccupationViewer
         stations={stations}
-        timeZone={timeZone}
+        timeZone="GMT+00:00"
         selectedStationId={activeStationId}
         onSelectStation={handleSelectStationInternal}
         className="w-full shadow-md"

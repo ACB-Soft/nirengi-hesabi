@@ -130,7 +130,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
   stations,
   baselines = [],
   dom = 30,
-  timeZone = 'GMT+03:00',
+  timeZone = 'GMT+00:00',
   elevationMask = 10,
   config,
   onChangeConfig,
@@ -1336,11 +1336,11 @@ export const StationsAntennaTab: React.FC<Props> = ({
                       {/* 10. Başlangıç / Bitiş Zamanı (Alt alta) */}
                       <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums text-[10px] text-slate-700 whitespace-nowrap">
                         <div className="flex flex-col items-center gap-0.5 leading-tight">
-                          <span title="Başlangıç Zamanı">
-                            {adjustDateStringToTimeZone(st.occupation?.firstEpochDate || st.observationDateStr, timeZone)}
+                          <span title="Başlangıç Zamanı (GMT+00:00)">
+                            {adjustDateStringToTimeZone(st.occupation?.firstEpochDate || st.observationDateStr, 'GMT+00:00')}
                           </span>
-                          <span className="text-slate-500" title="Bitiş Zamanı">
-                            {adjustDateStringToTimeZone(st.occupation?.lastEpochDate, timeZone)}
+                          <span className="text-slate-500" title="Bitiş Zamanı (GMT+00:00)">
+                            {adjustDateStringToTimeZone(st.occupation?.lastEpochDate, 'GMT+00:00')}
                           </span>
                         </div>
                       </td>
@@ -1805,7 +1805,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
               <QcSkyplotTab
                 stations={stations}
                 baselines={baselines}
-                timeZone={timeZone}
+                timeZone={timeZone || 'GMT+00:00'}
                 elevationMask={elevationMask}
                 ephemerisMap={ephemerisMap}
                 sp3Orbit={sp3Orbit}

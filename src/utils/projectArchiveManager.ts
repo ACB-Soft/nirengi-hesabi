@@ -118,8 +118,9 @@ function generateProjectSummaryText(project: SavedProject): string {
   text += `Hesaplayan          : ${cfg?.surveyor || 'Belirtilmemiş'}\n`;
   text += `Kurum/Kuruluş       : ${cfg?.institution || 'BSR Maps Geodesy'}\n`;
   text += `Koordinat Sistemi   : ${cfg?.crsSystem || 'TUREF-TM30'} (DOM: ${cfg?.dom || 30}°)\n`;
+  text += `Zaman Dilimi        : GMT+00:00 (UTC / GPS)\n`;
   text += `Elipsoid            : ${cfg?.ellipsoid || 'GRS80'}\n`;
-  text += `Oluşturulma Tarihi  : ${new Date().toLocaleString('tr-TR')}\n\n`;
+  text += `Oluşturulma Tarihi  : ${new Date().toLocaleString('tr-TR', { timeZone: 'UTC' })} (GMT+00:00)\n\n`;
 
   text += '--------------------------------------------------------------------------------\n';
   text += '1. DENGELEME VE İSTATİSTİK ÖZETİ\n';

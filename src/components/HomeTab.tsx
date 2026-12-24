@@ -1098,7 +1098,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                     Proje Ayarları
                   </h3>
                   <p className="text-[11px] text-slate-400">
-                    {config.projectName || 'Tanımsız Proje'} &bull; {config.crsSystem} (DOM: {config.dom}°) &bull; {config.timeZone}
+                    {config.projectName || 'Tanımsız Proje'} &bull; {config.crsSystem} (DOM: {config.dom}°) &bull; GMT+00:00
                   </p>
                 </div>
               </div>

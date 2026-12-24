@@ -8,7 +8,7 @@
 
 import React from 'react';
 import { JobConfig, CRSSystem, AngleUnit } from '../types/gnss';
-import { Compass, RotateCcw, Satellite, ShieldCheck, Clock } from 'lucide-react';
+import { Compass, RotateCcw, Satellite, ShieldCheck } from 'lucide-react';
 
 interface Props {
   config: JobConfig;
@@ -158,20 +158,6 @@ export const JobConfigTab: React.FC<Props> = ({ config, onChange, onResetDefault
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-semibold text-center"
                 />
               </div>
-            </div>
-
-            <div>
-              <label className="block text-slate-600 font-semibold mb-1 flex items-center gap-1">
-                <Clock className="w-3.5 h-3.5 text-slate-500" />
-                <span>Zaman Dilimi</span>
-              </label>
-              <input
-                type="text"
-                value={config.timeZone}
-                onChange={(e) => handleChange('timeZone', e.target.value)}
-                placeholder="Örn: GMT+03:00"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-sky-500 text-slate-800 font-medium bg-white"
-              />
             </div>
           </div>
         </div>

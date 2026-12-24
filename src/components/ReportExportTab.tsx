@@ -163,13 +163,14 @@ export const ReportExportTab: React.FC<Props> = ({
     reportTxt += `Proje Adı           : ${config.projectName}\n`;
     reportTxt += `Mühendis / Firma    : ${config.surveyor}\n`;
     reportTxt += `Koordinat Sistemi   : ${config.crsSystem} (DOM: ${config.dom} Derece)\n`;
+    reportTxt += `Zaman Dilimi        : GMT+00:00 (UTC / GPS)\n`;
     reportTxt += `Referans Elipsoidi  : ${config.ellipsoid} (a=6378137.0 m, 1/f=298.257222101)\n`;
     reportTxt += `Dengeleme Modu      : ${
       isPlaneHeight
         ? 'Plane + Height (2D Yatay + 1D Düşey), Tüm İstasyonlarda Eşit İz Minimizasyonu'
         : 'İç Kısıtlı Serbest Ağ Dengelemesi (N+)'
     }\n`;
-    reportTxt += `Hesaplama Tarihi    : ${new Date().toLocaleString('tr-TR')}\n\n`;
+    reportTxt += `Hesaplama Tarihi    : ${new Date().toLocaleString('tr-TR', { timeZone: 'UTC' })} (GMT+00:00)\n\n`;
 
     if (adjustmentResult.processingStandards) {
       const ps = adjustmentResult.processingStandards;
@@ -561,7 +562,7 @@ export const ReportExportTab: React.FC<Props> = ({
         </div>
 
         {/* Project Meta Table */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs border border-slate-200 rounded-xl p-4 bg-slate-50 print:bg-transparent">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 text-xs border border-slate-200 rounded-xl p-4 bg-slate-50 print:bg-transparent">
           <div>
             <span className="text-slate-500 block text-[10px] font-semibold">Proje Adı:</span>
             <strong className="text-slate-900 text-sm">{config.projectName}</strong>
@@ -573,6 +574,10 @@ export const ReportExportTab: React.FC<Props> = ({
           <div>
             <span className="text-slate-500 block text-[10px] font-semibold">Koordinat Sistemi / DOM:</span>
             <strong className="text-slate-900">{config.crsSystem} (DOM: {config.dom}&deg;)</strong>
+          </div>
+          <div>
+            <span className="text-slate-500 block text-[10px] font-semibold">Zaman Dilimi:</span>
+            <strong className="text-slate-900">GMT+00:00 (UTC / GPS)</strong>
           </div>
           <div>
             <span className="text-slate-500 block text-[10px] font-semibold">Dengeleme Modu:</span>

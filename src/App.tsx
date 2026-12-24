@@ -1261,7 +1261,7 @@ export default function App() {
             stations={stations}
             baselines={baselines}
             dom={config.dom}
-            timeZone={config.timeZone}
+            timeZone="GMT+00:00"
             elevationMask={config.elevationMask}
             config={config}
             onChangeConfig={handleChangeConfig}

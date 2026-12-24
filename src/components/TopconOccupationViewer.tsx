@@ -102,7 +102,7 @@ function formatTopconTimestamp(epochSec: number): string {
 
 export const TopconOccupationViewer: React.FC<Props> = ({
   stations,
-  timeZone = 'GMT+3:00',
+  timeZone = 'GMT+00:00',
   selectedStationId,
   onSelectStation,
   className = '',
@@ -624,9 +624,9 @@ export const TopconOccupationViewer: React.FC<Props> = ({
             );
           })}
 
-          {/* Right edge: Local time (GMT+3:00) badge */}
+          {/* Right edge: GMT+00:00 badge */}
           <div className="absolute right-2 top-1.5 px-1.5 py-0.5 rounded bg-slate-200/90 border border-slate-300 text-[10px] font-medium text-slate-700 pointer-events-none">
-            Local time ({timeZone})
+            {timeZone} (UTC / GPS)
           </div>
         </div>
 

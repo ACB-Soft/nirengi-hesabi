@@ -243,40 +243,35 @@ export function getShortAntennaName(modelStr?: string): string {
 }
 
 /**
- * Parses numeric timezone offset hours from strings like "GMT+03:00", "UTC+3", "GMT-05:00"
+ * Always returns 0 (GMT+00:00 / UTC-GPS standard across the application).
  */
-export function getTimeZoneOffsetHours(timeZoneStr: string = 'GMT+03:00'): number {
-  if (!timeZoneStr) return 3;
-  const match = timeZoneStr.match(/(?:GMT|UTC)\s*([+-]?\d{1,2})(?::(\d{2}))?/i) ||
-                timeZoneStr.match(/([+-]\d{1,2})(?::(\d{2}))?/);
-  if (match) {
-    const hours = parseInt(match[1], 10) || 0;
-    const mins = parseInt(match[2] || '0', 10) || 0;
-    const sign = hours < 0 ? -1 : 1;
-    return hours + (sign * mins) / 60;
-  }
-  return 3;
+export function getTimeZoneOffsetHours(_timeZoneStr: string = 'GMT+00:00'): number {
+  return 0;
 }
 
 /**
- * Adjusts a GPS/UTC date string to local time based on project timeZone setting
+ * Formats a GPS/UTC date string strictly in GMT+00:00 (UTC / GPS) without browser-local timezone shifting.
  */
-export function adjustDateStringToTimeZone(dateStr: string | undefined, timeZoneStr: string = 'GMT+03:00'): string {
+export function adjustDateStringToTimeZone(dateStr: string | undefined, _timeZoneStr: string = 'GMT+00:00'): string {
   if (!dateStr || dateStr === '-') return '-';
 
-  const cleaned = dateStr.replace(' GPS', '').replace(' (Dosya uzantısından)', '').trim();
-  const d = new Date(cleaned);
+  const cleaned = dateStr
+    .replace(/\s+GPS\b/i, '')
+    .replace(/\s+UTC\b/i, '')
+    .replace(' (Dosya uzantısından)', '')
+    .trim();
+  const isoCandidate = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(cleaned)
+    ? cleaned.replace(/\s+/, 'T') + 'Z'
+    : cleaned;
+  const d = new Date(isoCandidate);
   if (isNaN(d.getTime())) return dateStr;
 
-  const offsetHours = getTimeZoneOffsetHours(timeZoneStr);
-  const adjustedDate = new Date(d.getTime() + offsetHours * 3600 * 1000);
-
-  const yyyy = adjustedDate.getUTCFullYear();
-  const mm = String(adjustedDate.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(adjustedDate.getUTCDate()).padStart(2, '0');
-  const hh = String(adjustedDate.getUTCHours()).padStart(2, '0');
-  const mi = String(adjustedDate.getUTCMinutes()).padStart(2, '0');
-  const ss = String(adjustedDate.getUTCSeconds()).padStart(2, '0');
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mi = String(d.getUTCMinutes()).padStart(2, '0');
+  const ss = String(d.getUTCSeconds()).padStart(2, '0');
 
   return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
 }
@@ -2425,7 +2420,7 @@ export function exportAdjustmentToExcel(
     ['Proje Adı', config.projectName],
     ['Yüklenici / Mühendis', config.surveyor],
     ['Kurum / İdare', config.institution || '-'],
-    ['Zaman Dilimi', config.timeZone || 'GMT+03:00'],
+    ['Zaman Dilimi', 'GMT+00:00 (UTC / GPS)'],
     ['Koordinat Sistemi', config.crsSystem],
     ['Meridyen (DOM)', `${config.dom}°`],
     ['Açı Birimi', config.angleUnit],
@@ -2644,7 +2639,7 @@ export const DEFAULT_CONFIG: JobConfig = {
   projectName: 'Yeni GNSS Nirengi Projesi',
   surveyor: 'Harita Mühendisi',
   institution: '',
-  timeZone: 'GMT+03:00',
+  timeZone: 'GMT+00:00',
   crsSystem: 'TUREF-TM30',
   dom: 30, // Central Meridian for TM30 is 30°
   angleUnit: 'Gon',
