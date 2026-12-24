@@ -1,6 +1,9 @@
 @import "tailwindcss";
 
 @media print {
+  @page {
+    margin: 12mm;
+  }
   .no-print {
     display: none !important;
   }
@@ -9,8 +12,10 @@
   }
   body {
     background: white !important;
-    color: black !important;
-    font-size: 11pt !important;
+    color: #0f172a !important;
+    font-size: 10pt !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   .shadow-lg, .shadow-md, .shadow-sm, .shadow-2xl {
     box-shadow: none !important;
@@ -24,6 +29,31 @@
   tr {
     page-break-inside: avoid;
     page-break-after: auto;
+    break-inside: avoid;
+  }
+  .loop-print-table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 7.5pt !important;
+    background: white !important;
+    color: #0f172a !important;
+  }
+  .loop-print-table thead {
+    display: table-header-group;
+  }
+  .loop-print-table th,
+  .loop-print-table td {
+    border: 1px solid #94a3b8 !important;
+    padding: 4px 5px !important;
+  }
+  .loop-print-table th {
+    background-color: #f1f5f9 !important;
+    color: #0f172a !important;
+    font-weight: 700 !important;
+  }
+  .loop-print-table td .text-\[11px\] {
+    font-size: 6.75pt !important;
+    line-height: 1.25 !important;
   }
 }
 

@@ -1319,6 +1319,7 @@ export default function App() {
             stations={stations}
             baselines={baselines}
             adjustmentResult={adjustmentResult}
+            config={config}
             onRecalculateLoops={handleRecalculateLoops}
           />
         )}

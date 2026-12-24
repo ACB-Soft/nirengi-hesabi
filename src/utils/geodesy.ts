@@ -11,6 +11,7 @@ import {
   Station,
   BaselineVector,
   LoopClosure,
+  LoopBaselineLeg,
   AdjustmentResult,
   JobConfig,
   IgsOrbitInfo,
@@ -1017,9 +1018,139 @@ export function findFundamentalCycles(
 }
 
 /**
+ * Formats a UTC/GPS date string strictly as "DD.MM.YYYY HH:mm:ss" in GMT+00:00.
+ */
+function formatUtcDotTimestamp(dateStr?: string): string | undefined {
+  if (!dateStr || dateStr === '-') return undefined;
+  const isoUtc = adjustDateStringToTimeZone(dateStr, 'GMT+00:00');
+  const m = isoUtc.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}:\d{2}:\d{2})$/);
+  if (!m) return undefined;
+  return `${m[3]}.${m[2]}.${m[1]} ${m[4]}`;
+}
+
+/**
+ * Resolves the common session start timestamp (later of the two stations' firstEpochDate)
+ * in strict GMT+00:00 format ("DD.MM.YYYY HH:mm:ss").
+ */
+function resolveLegCommonStartUtc(stA?: Station, stB?: Station): string | undefined {
+  const secA = stA?.occupation?.firstEpochSec || 0;
+  const secB = stB?.occupation?.firstEpochSec || 0;
+  const dateA = stA?.occupation?.firstEpochDate || stA?.observationDateStr;
+  const dateB = stB?.occupation?.firstEpochDate || stB?.observationDateStr;
+
+  if (secA > 0 && secB > 0) {
+    return formatUtcDotTimestamp(secA >= secB ? dateA : dateB);
+  }
+  return formatUtcDotTimestamp(dateA || dateB);
+}
+
+/**
+ * Standard horizontal/vertical loop closure tolerances matching the attached engineering report:
+ * Horizontal Tolerance = 0.03 m + 5 ppm * Length
+ * Vertical Tolerance   = 0.06 m + 5 ppm * Length
+ */
+export const LOOP_HORZ_TOL_BASE_M = 0.03;
+export const LOOP_VERT_TOL_BASE_M = 0.06;
+export const LOOP_TOL_PPM = 5.0;
+
+/**
+ * Projects a loop's 3D ECEF misclosure vector (sumDX, sumDY, sumDZ in mm) into local
+ * East-North-Up (ENU) coordinates at the centroid of the loop's stations and computes
+ * dHz, dU, tolerances, ppm values, and baseline leg labels with GMT+00:00 timestamps.
+ */
+export function enrichLoopClosureEnu(
+  loop: LoopClosure,
+  stations: Record<string, Station>,
+  baselines: BaselineVector[]
+): LoopClosure {
+  // Compute reference geodetic latitude/longitude at loop centroid
+  let latSum = 0;
+  let lonSum = 0;
+  let coordCount = 0;
+
+  for (const sId of loop.stationIds) {
+    const st = stations[sId];
+    if (!st) continue;
+    if (
+      typeof st.x === 'number' &&
+      typeof st.y === 'number' &&
+      typeof st.z === 'number' &&
+      Math.hypot(st.x, st.y, st.z) > 1e6
+    ) {
+      const geo = ecefToGeodetic(st.x, st.y, st.z);
+      latSum += geo.lat;
+      lonSum += geo.lon;
+      coordCount++;
+    } else if (typeof st.lat === 'number' && typeof st.lon === 'number' && (st.lat !== 0 || st.lon !== 0)) {
+      latSum += st.lat;
+      lonSum += st.lon;
+      coordCount++;
+    }
+  }
+
+  const refLatRad = degToRad(coordCount > 0 ? latSum / coordCount : 39.0);
+  const refLonRad = degToRad(coordCount > 0 ? lonSum / coordCount : 35.0);
+
+  const dx = loop.sumDX / 1000.0;
+  const dy = loop.sumDY / 1000.0;
+  const dz = loop.sumDZ / 1000.0;
+
+  const sinLat = Math.sin(refLatRad);
+  const cosLat = Math.cos(refLatRad);
+  const sinLon = Math.sin(refLonRad);
+  const cosLon = Math.cos(refLonRad);
+
+  const dE = -sinLon * dx + cosLon * dy;
+  const dN = -sinLat * cosLon * dx - sinLat * sinLon * dy + cosLat * dz;
+  const signedDUM = cosLat * cosLon * dx + cosLat * sinLon * dy + sinLat * dz;
+
+  const dHzM = Math.hypot(dE, dN);
+  const dUM = Math.abs(signedDUM);
+
+  const lengthM = loop.totalLengthM;
+  const horzTolM = LOOP_HORZ_TOL_BASE_M + LOOP_TOL_PPM * 1e-6 * lengthM;
+  const vertTolM = LOOP_VERT_TOL_BASE_M + LOOP_TOL_PPM * 1e-6 * lengthM;
+  const dHzPpm = lengthM > 0 ? (dHzM / lengthM) * 1e6 : 0;
+  const dUPpm = lengthM > 0 ? (dUM / lengthM) * 1e6 : 0;
+  const horzAccepted = dHzM <= horzTolM;
+  const vertAccepted = dUM <= vertTolM;
+
+  const legs: LoopBaselineLeg[] = loop.baselineIds.map((bId, idx) => {
+    const b = baselines.find((x) => x.id === bId);
+    const stFrom = b ? stations[b.fromId] : undefined;
+    const stTo = b ? stations[b.toId] : undefined;
+    return {
+      baselineId: bId,
+      fromId: b?.fromId || loop.stationIds[idx] || '',
+      toId: b?.toId || loop.stationIds[(idx + 1) % loop.stationIds.length] || '',
+      fromName: stFrom?.name || b?.fromId || loop.stationIds[idx] || '',
+      toName: stTo?.name || b?.toId || loop.stationIds[(idx + 1) % loop.stationIds.length] || '',
+      direction: loop.directions[idx] ?? 1,
+      lengthM: b?.length ?? 0,
+      startTimeUtc: resolveLegCommonStartUtc(stFrom, stTo),
+    };
+  });
+
+  return {
+    ...loop,
+    dHzM,
+    dUM,
+    signedDUM,
+    horzTolM,
+    vertTolM,
+    dHzPpm,
+    dUPpm,
+    horzAccepted,
+    vertAccepted,
+    legs,
+    isAccepted: horzAccepted && vertAccepted,
+  };
+}
+
+/**
  * Computes Vectorial Loop Closures (Döngü Kapanış Analizörü)
  * Misclosure: w = sqrt(sum_dX^2 + sum_dY^2 + sum_dZ^2)
- * Tolerance: T = baseMm + ppm * (LengthKm)
+ * Horizontal / Vertical Tolerance: 0.03 m + 5 ppm (Hz), 0.06 m + 5 ppm (U)
  */
 export function calculateLoopClosures(
   stations: Record<string, Station>,
@@ -1078,15 +1209,15 @@ export function calculateLoopClosures(
     const totalMisclosure = Math.sqrt(wX_mm * wX_mm + wY_mm * wY_mm + wZ_mm * wZ_mm);
 
     const totalLengthKm = totalLengthM / 1000.0;
-    // T = a + b * S (mm)
+    // Legacy 3D tolerance: T = a + b * S (mm)
     const toleranceMm = toleranceBaseMm + tolerancePpm * totalLengthKm;
     const misclosurePpm = totalLengthKm > 0 ? totalMisclosure / totalLengthKm : 0;
     const ratioDenominator = totalMisclosure > 1e-4 ? Math.round((totalLengthM * 1000.0) / totalMisclosure) : 9999999;
     const relativePrecision = `1 : ${ratioDenominator.toLocaleString('tr-TR')}`;
 
-    results.push({
+    const baseLoop: LoopClosure = {
       id: `LOOP_${loopIndex}`,
-      name: `Döngü-${loopIndex} (${cycle.join(' - ')})`,
+      name: `Döngü-${loopIndex} (${cycle.map((id) => stations[id]?.name || id).join(' - ')})`,
       stationIds: [...cycle],
       baselineIds,
       directions,
@@ -1100,7 +1231,9 @@ export function calculateLoopClosures(
       misclosurePpm,
       relativePrecision,
       isAccepted: totalMisclosure <= toleranceMm,
-    });
+    };
+
+    results.push(enrichLoopClosureEnu(baseLoop, stations, activeBaselines));
     loopIndex++;
   }
 

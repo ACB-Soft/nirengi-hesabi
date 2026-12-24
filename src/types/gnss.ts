@@ -192,6 +192,17 @@ export interface BaselineVector {
   exclusionReason?: string;
 }
 
+export interface LoopBaselineLeg {
+  baselineId: string;
+  fromId: string;
+  toId: string;
+  fromName: string;
+  toName: string;
+  direction: number; // +1 if traversed along baseline direction, -1 if reverse
+  lengthM: number;
+  startTimeUtc?: string; // "DD.MM.YYYY HH:mm:ss" in GMT+00:00
+}
+
 export interface LoopClosure {
   id: string;
   name: string;
@@ -204,10 +215,21 @@ export interface LoopClosure {
   totalMisclosure: number; // mm: sqrt(wX^2 + wY^2 + wZ^2)
   totalLengthM: number;
   totalLengthKm: number;
-  toleranceMm: number; // 10mm + 1ppm * S
+  toleranceMm: number; // legacy 3D tolerance (mm)
   misclosurePpm: number;
   relativePrecision: string; // e.g. "1 / 245,000"
   isAccepted: boolean;
+  // Horizontal / Vertical ENU Loop Closure report fields (m & ppm)
+  dHzM?: number; // sqrt(dE^2 + dN^2) in m
+  dUM?: number; // |dU| in m
+  signedDUM?: number; // signed dU in m
+  horzTolM?: number; // 0.03 + 5e-6 * totalLengthM (m)
+  vertTolM?: number; // 0.06 + 5e-6 * totalLengthM (m)
+  dHzPpm?: number;
+  dUPpm?: number;
+  horzAccepted?: boolean;
+  vertAccepted?: boolean;
+  legs?: LoopBaselineLeg[];
 }
 
 export interface MatrixDiagnostics {
