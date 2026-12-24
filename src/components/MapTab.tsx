@@ -1,13 +1,15 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
+ *
  * Modül 7: İnteraktif Leaflet GNSS Ağ Haritası (Interactive Geodetic Network Map)
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { Station, BaselineVector, LoopClosure, AdjustmentResult } from '../types/gnss';
+import { ecefToGeodetic } from '../utils/geodesy';
 import {
   MapPin,
   Layers,
@@ -20,44 +22,123 @@ interface Props {
   baselines: BaselineVector[];
   loopClosures: LoopClosure[];
   adjustmentResult: AdjustmentResult | null;
+  selectedLoopId?: string;
+  onSelectLoop?: (id: string) => void;
+  embedded?: boolean;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getValidLatLng(st: Station | undefined): [number, number] | null {
+  if (!st) return null;
+  const lat = Number(st.adjustedLat ?? st.lat);
+  const lon = Number(st.adjustedLon ?? st.lon);
+  if (
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    Math.abs(lat) <= 90 &&
+    Math.abs(lon) <= 180 &&
+    (Math.abs(lat) > 1e-6 || Math.abs(lon) > 1e-6)
+  ) {
+    return [lat, lon];
+  }
+  const x = Number(st.adjustedX ?? st.x);
+  const y = Number(st.adjustedY ?? st.y);
+  const z = Number(st.adjustedZ ?? st.z);
+  if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && Math.hypot(x, y, z) > 1e6) {
+    const geo = ecefToGeodetic(x, y, z);
+    if (Number.isFinite(geo.lat) && Number.isFinite(geo.lon)) {
+      return [geo.lat, geo.lon];
+    }
+  }
+  return null;
 }
 
 export const MapTab: React.FC<Props> = ({
   stations,
   baselines,
   loopClosures,
-  adjustmentResult,
+  selectedLoopId: controlledLoopId,
+  onSelectLoop,
+  embedded = false,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const layersGroupRef = useRef<L.LayerGroup | null>(null);
+  const lastFittedKeyRef = useRef<string>('');
 
   const [showErrorEllipses, setShowErrorEllipses] = useState(true);
   const [showLoops, setShowLoops] = useState(false);
-  const [selectedLoopId, setSelectedLoopId] = useState<string>('');
+  const [internalLoopId, setInternalLoopId] = useState<string>('');
 
-  const stationList = Object.values(stations);
+  const activeLoopId = controlledLoopId || internalLoopId || loopClosures[0]?.id || '';
 
-  // Initialize or update Leaflet map
+  const setActiveLoopId = (id: string) => {
+    setInternalLoopId(id);
+    if (onSelectLoop) onSelectLoop(id);
+  };
+
+  const stationEntries = useMemo(() => {
+    return Object.values(stations)
+      .map((st) => ({ st, latLng: getValidLatLng(st) }))
+      .filter((item): item is { st: Station; latLng: [number, number] } => item.latLng !== null);
+  }, [stations]);
+
+  const stationBoundsKey = useMemo(
+    () => stationEntries.map((e) => `${e.st.id}:${e.latLng[0].toFixed(4)},${e.latLng[1].toFixed(4)}`).join('|'),
+    [stationEntries]
+  );
+
+  // 1. Initialize Leaflet map once & clean up cleanly on unmount (StrictMode safe)
   useEffect(() => {
-    if (!mapContainerRef.current) return;
+    const container = mapContainerRef.current;
+    if (!container) return;
 
-    if (!mapInstanceRef.current) {
-      const map = L.map(mapContainerRef.current, {
-        center: [39.9, 32.8],
-        zoom: 9,
-        zoomControl: true,
-      });
+    const map = L.map(container, {
+      center: [39.9, 32.8],
+      zoom: 6,
+      zoomControl: true,
+    });
 
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; OpenStreetMap contributors | TUREF GNSS Engine',
-        maxZoom: 19,
-      }).addTo(map);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors | TUREF GNSS Engine',
+      maxZoom: 19,
+    }).addTo(map);
 
-      layersGroupRef.current = L.layerGroup().addTo(map);
-      mapInstanceRef.current = map;
-    }
+    const group = L.layerGroup().addTo(map);
+    mapInstanceRef.current = map;
+    layersGroupRef.current = group;
+    lastFittedKeyRef.current = '';
 
+    // Ensure Leaflet recalculates tile layout after mount and container resizes
+    const rafId = requestAnimationFrame(() => {
+      map.invalidateSize({ animate: false });
+    });
+
+    const resizeObserver = new ResizeObserver(() => {
+      map.invalidateSize({ animate: false });
+    });
+    resizeObserver.observe(container);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      resizeObserver.disconnect();
+      map.remove();
+      mapInstanceRef.current = null;
+      layersGroupRef.current = null;
+      lastFittedKeyRef.current = '';
+    };
+  }, []);
+
+  // 2. Render baselines, loop highlight, station markers, and error ellipses
+  useEffect(() => {
     const map = mapInstanceRef.current;
     const group = layersGroupRef.current;
     if (!map || !group) return;
@@ -66,21 +147,21 @@ export const MapTab: React.FC<Props> = ({
 
     const bounds = L.latLngBounds([]);
 
-    // 1. Draw Baselines
+    // Draw Baselines
     const activeBaselines = baselines.filter((b) => !b.excluded);
 
     activeBaselines.forEach((b) => {
       const fromSt = stations[b.fromId];
       const toSt = stations[b.toId];
-      if (!fromSt || !toSt) return;
+      const p1 = getValidLatLng(fromSt);
+      const p2 = getValidLatLng(toSt);
+      if (!p1 || !p2) return;
 
-      const p1: [number, number] = [fromSt.lat, fromSt.lon];
-      const p2: [number, number] = [toSt.lat, toSt.lon];
       bounds.extend(p1);
       bounds.extend(p2);
 
       const isFix = b.solutionType === 'FIX';
-      const isOutlier = b.isOutlier;
+      const isOutlier = Boolean(b.isOutlier);
 
       const lineColor = isOutlier ? '#e11d48' : isFix ? '#059669' : '#d97706';
       const dashArray = isOutlier ? '6, 6' : undefined;
@@ -88,61 +169,61 @@ export const MapTab: React.FC<Props> = ({
       const poly = L.polyline([p1, p2], {
         color: lineColor,
         weight: isOutlier ? 3 : 2.5,
-        opacity: 0.85,
+        opacity: 0.9,
         dashArray,
       });
 
+      const fromLabel = escapeHtml(fromSt?.name || b.fromId);
+      const toLabel = escapeHtml(toSt?.name || b.toId);
+      const bIdLabel = escapeHtml(b.id);
+
       poly.bindPopup(`
-        <div style="font-family: inherit; font-size: 12px; line-height: 1.4;">
-          <div style="font-weight: bold; color: #0f172a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
-            Baz: ${b.id} (${b.fromId} &rarr; ${b.toId})
+        <div style="font-family: inherit; font-size: 12px; line-height: 1.45;">
+          <div style="font-weight: 700; color: #0f172a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
+            Baz: ${bIdLabel} (${fromLabel} &rarr; ${toLabel})
           </div>
           <div><strong>Uzunluk:</strong> ${b.length.toFixed(2)} m (${(b.length / 1000).toFixed(2)} km)</div>
-          <div><strong>Çözüm Tipi:</strong> <span style="font-weight: bold; color: ${isFix ? '#059669' : '#d97706'}">${b.solutionType} (Q=${isFix ? 1 : 2})</span></div>
+          <div><strong>Çözüm Tipi:</strong> <span style="font-weight: 700; color: ${isFix ? '#059669' : '#d97706'}">${escapeHtml(b.solutionType)} (Q=${isFix ? 1 : 2})</span></div>
           <div><strong>dX:</strong> ${b.dX.toFixed(3)} m</div>
           <div><strong>dY:</strong> ${b.dY.toFixed(3)} m</div>
           <div><strong>dZ:</strong> ${b.dZ.toFixed(3)} m</div>
-          ${b.spatialV ? `<div><strong>Kalıntı v:</strong> ${b.spatialV.toFixed(1)} mm</div>` : ''}
-          ${b.wTest ? `<div><strong>Baarda w:</strong> ${b.wTest.toFixed(2)} ${isOutlier ? '<span style="color:red; font-weight:bold;">[KABA HATA]</span>' : ''}</div>` : ''}
+          ${b.spatialV !== undefined ? `<div><strong>Kalıntı v:</strong> ${b.spatialV.toFixed(1)} mm</div>` : ''}
+          ${b.wTest !== undefined ? `<div><strong>Baarda w:</strong> ${b.wTest.toFixed(2)} ${isOutlier ? '<span style="color:#be123c; font-weight:700;">[KABA HATA]</span>' : ''}</div>` : ''}
         </div>
       `);
 
       group.addLayer(poly);
     });
 
-    // 2. Draw Highlighted Loop Polygon if active
-    if (showLoops && selectedLoopId) {
-      const activeLoop = loopClosures.find((l) => l.id === selectedLoopId);
+    // Draw Highlighted Loop Polygon if active
+    if (showLoops && activeLoopId) {
+      const activeLoop = loopClosures.find((l) => l.id === activeLoopId);
       if (activeLoop) {
         const loopPts: [number, number][] = activeLoop.stationIds
-          .map((id) => {
-            const st = stations[id];
-            return st ? ([st.lat, st.lon] as [number, number]) : null;
-          })
+          .map((id) => getValidLatLng(stations[id]))
           .filter((p): p is [number, number] => p !== null);
 
         if (loopPts.length >= 3) {
           const loopPolygon = L.polygon(loopPts, {
             color: activeLoop.isAccepted ? '#0284c7' : '#e11d48',
             fillColor: activeLoop.isAccepted ? '#38bdf8' : '#fb7185',
-            fillOpacity: 0.25,
+            fillOpacity: 0.22,
             weight: 3,
-            dashArray: '4, 4',
+            dashArray: '5, 4',
           });
           group.addLayer(loopPolygon);
         }
       }
     }
 
-    // 3. Draw Station Markers
-    stationList.forEach((st) => {
-      const latLng: [number, number] = [st.lat, st.lon];
+    // Draw Station Markers & Optional Error Ellipses
+    stationEntries.forEach(({ st, latLng }) => {
       bounds.extend(latLng);
 
       const isFixed = st.isFixed.x && st.isFixed.y && st.isFixed.z;
       const markerColor = isFixed ? '#dc2626' : '#0284c7';
+      const stName = escapeHtml(st.name);
 
-      // Custom DivIcon marker
       const markerHtml = `
         <div style="
           background-color: ${markerColor};
@@ -152,45 +233,48 @@ export const MapTab: React.FC<Props> = ({
           font-size: 11px;
           font-weight: 700;
           border: 2px solid white;
-          box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+          box-shadow: 0 2px 5px rgba(0,0,0,0.3);
           white-space: nowrap;
           text-align: center;
           cursor: pointer;
+          transform: translate(-50%, -50%);
+          display: inline-block;
         ">
-          ${st.name}
+          ${stName}
         </div>
       `;
 
       const customIcon = L.divIcon({
         className: 'custom-leaflet-marker',
         html: markerHtml,
-        iconSize: [60, 24],
-        iconAnchor: [30, 12],
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
       });
 
       const marker = L.marker(latLng, { icon: customIcon });
+      const dispH = Number.isFinite(st.adjustedH ?? st.h) ? (st.adjustedH ?? st.h).toFixed(3) : '—';
+      const dispY = Number.isFinite(st.adjustedProjY ?? st.projY) ? (st.adjustedProjY ?? st.projY).toFixed(3) : '—';
+      const dispX = Number.isFinite(st.adjustedProjX ?? st.projX) ? (st.adjustedProjX ?? st.projX).toFixed(3) : '—';
 
       marker.bindPopup(`
-        <div style="font-family: inherit; font-size: 12px; line-height: 1.4; min-width: 180px;">
-          <div style="font-weight: bold; color: ${isFixed ? '#dc2626' : '#0284c7'}; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
-            ${st.name} [${isFixed ? 'SABİT CORS (TUSAGA)' : 'ARAZİ NOKTASI'}]
+        <div style="font-family: inherit; font-size: 12px; line-height: 1.45; min-width: 190px;">
+          <div style="font-weight: 700; color: ${isFixed ? '#dc2626' : '#0284c7'}; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
+            ${stName} [${isFixed ? 'SABİT CORS' : 'ARAZİ NOKTASI'}]
           </div>
-          <div><strong>Enlem / Boylam:</strong> ${st.lat.toFixed(6)}&deg; / ${st.lon.toFixed(6)}&deg;</div>
-          <div><strong>Elipsoit Kot (H):</strong> ${(st.adjustedH ?? st.h).toFixed(3)} m</div>
-          <div><strong>TM Sağa (Y):</strong> ${(st.adjustedProjY ?? st.projY).toFixed(3)} m</div>
-          <div><strong>TM Yukarı (X):</strong> ${(st.adjustedProjX ?? st.projX).toFixed(3)} m</div>
-          <div><strong>Anten Modeli:</strong> ${st.antenna.model}</div>
-          <div><strong>İndirgenmiş ARP Boyu:</strong> ${st.antenna.correctedHeight.toFixed(3)} m</div>
-          ${st.semiMajor ? `<div><strong>Hata Elipsi (95% a):</strong> ${st.semiMajor.toFixed(1)} mm</div>` : ''}
-          ${st.sigmaH ? `<div><strong>Düşey Hata (&plusmn;&sigma;):</strong> &plusmn;${st.sigmaH.toFixed(1)} mm</div>` : ''}
+          <div><strong>Enlem / Boylam:</strong> ${latLng[0].toFixed(6)}&deg; / ${latLng[1].toFixed(6)}&deg;</div>
+          <div><strong>Elipsoit Kot (H):</strong> ${dispH} m</div>
+          <div><strong>TM Sağa (Y):</strong> ${dispY} m</div>
+          <div><strong>TM Yukarı (X):</strong> ${dispX} m</div>
+          <div><strong>Anten Modeli:</strong> ${escapeHtml(st.antenna?.model || '—')}</div>
+          <div><strong>İndirgenmiş ARP:</strong> ${Number.isFinite(st.antenna?.correctedHeight) ? st.antenna.correctedHeight.toFixed(3) : '0.000'} m</div>
+          ${st.semiMajor !== undefined ? `<div><strong>Hata Elipsi (95% a):</strong> ${st.semiMajor.toFixed(1)} mm</div>` : ''}
+          ${st.sigmaH !== undefined ? `<div><strong>Düşey Hata (&plusmn;&sigma;):</strong> &plusmn;${st.sigmaH.toFixed(1)} mm</div>` : ''}
         </div>
       `);
 
       group.addLayer(marker);
 
-      // 4. Draw 2D Error Ellipse if available
       if (showErrorEllipses && st.semiMajor && st.semiMajor > 0.1) {
-        // Draw exaggerated circle/ellipse scale for visual clarity on geographic map (scale factor 500)
         const radiusMeters = (st.semiMajor / 1000.0) * 1200.0;
         const ellipseCircle = L.circle(latLng, {
           radius: Math.max(15, radiusMeters),
@@ -204,40 +288,60 @@ export const MapTab: React.FC<Props> = ({
       }
     });
 
-    if (bounds.isValid()) {
-      map.fitBounds(bounds, { padding: [40, 40] });
+    // Fit bounds automatically only when the set of station coordinates changes
+    if (bounds.isValid() && lastFittedKeyRef.current !== stationBoundsKey) {
+      lastFittedKeyRef.current = stationBoundsKey;
+      map.invalidateSize({ animate: false });
+      map.fitBounds(bounds, { padding: [44, 44], maxZoom: 15 });
     }
-  }, [stations, baselines, loopClosures, showErrorEllipses, showLoops, selectedLoopId]);
+  }, [
+    stations,
+    baselines,
+    loopClosures,
+    stationEntries,
+    stationBoundsKey,
+    showErrorEllipses,
+    showLoops,
+    activeLoopId,
+  ]);
 
   const handleFitBounds = () => {
-    if (!mapInstanceRef.current) return;
-    const bounds = L.latLngBounds(stationList.map((st) => [st.lat, st.lon]));
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    const bounds = L.latLngBounds(stationEntries.map((e) => e.latLng));
     if (bounds.isValid()) {
-      mapInstanceRef.current.fitBounds(bounds, { padding: [40, 40] });
+      map.invalidateSize({ animate: false });
+      map.fitBounds(bounds, { padding: [44, 44], maxZoom: 15 });
     }
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* Map Control Bar */}
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+      <div
+        className={
+          embedded
+            ? 'pb-3 border-b border-slate-100'
+            : 'bg-white rounded-xl border border-slate-200 p-4'
+        }
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
           {/* Legend */}
-          <div className="flex items-center gap-4 flex-wrap">
+          <div className="flex items-center gap-x-4 gap-y-1.5 flex-wrap">
             <div className="flex items-center gap-1.5 font-medium text-slate-700">
-              <span className="w-3 h-3 rounded-full bg-rose-600 border border-white shadow-sm" />
-              <span>Sabit TUSAGA CORS (Kırmızı)</span>
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-600 shrink-0" />
+              <span>Sabit CORS</span>
             </div>
             <div className="flex items-center gap-1.5 font-medium text-slate-700">
-              <span className="w-3 h-3 rounded-full bg-sky-600 border border-white shadow-sm" />
-              <span>Dengelenecek Nokta (Mavi)</span>
+              <span className="w-2.5 h-2.5 rounded-full bg-sky-600 shrink-0" />
+              <span>Arazi Noktası</span>
             </div>
             <div className="flex items-center gap-1.5 font-medium text-slate-700">
-              <span className="w-4 h-1 bg-emerald-600 rounded" />
+              <span className="w-4 h-0.5 bg-emerald-600 rounded shrink-0" />
               <span>Fix Baz (Q=1)</span>
             </div>
             <div className="flex items-center gap-1.5 font-medium text-slate-700">
-              <span className="w-4 h-1 bg-amber-500 rounded" />
+              <span className="w-4 h-0.5 bg-amber-500 rounded shrink-0" />
               <span>Float Baz (Q=2)</span>
             </div>
           </div>
@@ -245,11 +349,12 @@ export const MapTab: React.FC<Props> = ({
           {/* Map Layer Controls */}
           <div className="flex items-center gap-2 flex-wrap">
             <button
-              onClick={() => setShowErrorEllipses(!showErrorEllipses)}
-              className={`px-3 py-1.5 rounded-lg border font-bold cursor-pointer transition flex items-center gap-1.5 ${
+              type="button"
+              onClick={() => setShowErrorEllipses((v) => !v)}
+              className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition flex items-center gap-1.5 ${
                 showErrorEllipses
                   ? 'bg-sky-50 text-sky-700 border-sky-300'
-                  : 'bg-slate-50 text-slate-600 border-slate-200'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
               }`}
             >
               <Eye className="w-3.5 h-3.5" />
@@ -258,16 +363,17 @@ export const MapTab: React.FC<Props> = ({
 
             {loopClosures.length > 0 && (
               <button
+                type="button"
                 onClick={() => {
-                  setShowLoops(!showLoops);
-                  if (!selectedLoopId && loopClosures[0]) {
-                    setSelectedLoopId(loopClosures[0].id);
+                  setShowLoops((v) => !v);
+                  if (!activeLoopId && loopClosures[0]) {
+                    setActiveLoopId(loopClosures[0].id);
                   }
                 }}
-                className={`px-3 py-1.5 rounded-lg border font-bold cursor-pointer transition flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition flex items-center gap-1.5 ${
                   showLoops
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                    : 'bg-slate-50 text-slate-600 border-slate-200'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                 }`}
               >
                 <Layers className="w-3.5 h-3.5" />
@@ -276,8 +382,9 @@ export const MapTab: React.FC<Props> = ({
             )}
 
             <button
+              type="button"
               onClick={handleFitBounds}
-              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg transition cursor-pointer flex items-center gap-1.5"
+              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5"
             >
               <Maximize2 className="w-3.5 h-3.5" />
               <span>Ağa Odaklan</span>
@@ -287,16 +394,17 @@ export const MapTab: React.FC<Props> = ({
 
         {/* Loop Selector bar if loop polygon active */}
         {showLoops && loopClosures.length > 0 && (
-          <div className="mt-3 pt-3 border-t border-slate-100 flex items-center gap-2 overflow-x-auto text-xs">
+          <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center gap-2 overflow-x-auto text-xs">
             <span className="font-semibold text-slate-600 whitespace-nowrap">Vurgulanacak Döngü:</span>
             {loopClosures.map((l) => (
               <button
                 key={l.id}
-                onClick={() => setSelectedLoopId(l.id)}
-                className={`px-2.5 py-1 rounded-md font-mono text-[11px] whitespace-nowrap cursor-pointer transition ${
-                  selectedLoopId === l.id
-                    ? 'bg-sky-600 text-white font-bold shadow-sm'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                type="button"
+                onClick={() => setActiveLoopId(l.id)}
+                className={`px-2.5 py-1 rounded-md font-mono text-[11px] whitespace-nowrap cursor-pointer transition border ${
+                  activeLoopId === l.id
+                    ? 'bg-sky-600 text-white border-sky-600 font-bold'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                 }`}
               >
                 {l.name} ({l.totalMisclosure.toFixed(1)} mm)
@@ -307,19 +415,23 @@ export const MapTab: React.FC<Props> = ({
       </div>
 
       {/* Leaflet Map Canvas */}
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden relative">
-        <div ref={mapContainerRef} className="w-full h-[620px] z-10" />
+      <div className="rounded-lg border border-slate-200 overflow-hidden relative bg-slate-100">
+        <div
+          ref={mapContainerRef}
+          className={`w-full z-10 ${embedded ? 'h-[480px]' : 'h-[600px]'}`}
+        />
 
-        {stationList.length === 0 && (
-          <div className="absolute inset-0 z-20 bg-slate-900/30 backdrop-blur-2xs flex items-center justify-center pointer-events-none">
-            <div className="bg-white/95 rounded-xl shadow-lg border border-slate-200 p-6 max-w-md text-center space-y-2 pointer-events-auto">
+        {stationEntries.length === 0 && (
+          <div className="absolute inset-0 z-20 bg-slate-900/20 flex items-center justify-center pointer-events-none">
+            <div className="bg-white/95 rounded-xl border border-slate-200 p-6 max-w-md text-center space-y-2 pointer-events-auto">
               <div className="w-10 h-10 rounded-full bg-sky-100 text-sky-700 flex items-center justify-center mx-auto">
                 <MapPin className="w-5 h-5" />
               </div>
               <h4 className="font-bold text-sm text-slate-800">Ağ Noktaları Bekleniyor</h4>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Haritada baz ve noktaları görüntülemek için <strong>"2. Noktalar & ANTEX"</strong> sekmesinden 
-                RINEX (<code>.24o, .25o, .26o, .rnx</code>) dosyalarınızı yükleyin veya manuel koordinat giriniz.
+                Haritada baz ve noktaları görüntülemek için{' '}
+                <strong>Noktalar &amp; ANTEX</strong> sekmesinden RINEX dosyalarınızı yükleyin
+                veya koordinat ekleyin.
               </p>
             </div>
           </div>

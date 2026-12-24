@@ -537,18 +537,19 @@ export const LoopClosureTab: React.FC<Props> = ({
 
       {/* Network Map Section (Screen Only) */}
       <div className="no-print bg-white rounded-xl border border-slate-200 p-5">
-        <h3 className="text-sm font-bold text-slate-900 border-b border-slate-100 pb-3 mb-4 flex items-center gap-2">
+        <h3 className="text-sm font-bold text-slate-900 border-b border-slate-100 pb-3 mb-3 flex items-center gap-2">
           <Layers className="w-4 h-4 text-slate-600" />
           <span>İnteraktif Jeodezik Ağ Haritası (Üçgen Kapanışları & Ağ Yapısı)</span>
         </h3>
-        <div className="h-[450px] relative rounded-lg overflow-hidden border border-slate-200">
-          <MapTab
-            stations={stations}
-            baselines={baselines}
-            loopClosures={enrichedLoops}
-            adjustmentResult={adjustmentResult}
-          />
-        </div>
+        <MapTab
+          stations={stations}
+          baselines={baselines}
+          loopClosures={enrichedLoops}
+          adjustmentResult={adjustmentResult}
+          selectedLoopId={selectedLoop?.id}
+          onSelectLoop={setSelectedLoopId}
+          embedded
+        />
       </div>
     </div>
   );

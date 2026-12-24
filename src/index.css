@@ -96,4 +96,8 @@
 .leaflet-marker-badge.end-badge {
   background-color: #dc2626 !important;
 }
+.custom-leaflet-marker {
+  background: transparent !important;
+  border: none !important;
+}
 
