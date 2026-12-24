@@ -115,6 +115,7 @@ interface Props {
   loadedSp3File?: IgsSp3File | null;
   ionoParams?: IonoParameters;
   onSp3Loaded?: (sp3Data: Sp3OrbitData) => void;
+  onSp3Removed?: () => void;
   onUploadNavFile?: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onNavFilesParsed?: (
     satellites: Record<string, BroadcastEphemeris[]>,
@@ -147,6 +148,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
   loadedSp3File: parentLoadedSp3File = null,
   ionoParams,
   onSp3Loaded,
+  onSp3Removed,
   onUploadNavFile: _onUploadNavFile,
   onNavFilesParsed,
   onAtxFilesSaved,
@@ -1018,16 +1020,31 @@ export const StationsAntennaTab: React.FC<Props> = ({
           </div>
 
           <div className="pt-3 mt-3 border-t border-slate-100 flex items-center gap-1.5 flex-wrap">
-            <label className="flex-1 py-2 px-2 text-[11px] font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-lg shadow-xs transition cursor-pointer flex items-center justify-center gap-1.5 text-center">
-              <Satellite className="w-3 h-3 text-amber-400" />
-              <span>{loadedSp3File ? '.SP3 Değiştir' : '.SP3 / .gz Yükle'}</span>
-              <input
-                type="file"
-                accept=".sp3,.eph,.SP3,.gz,.Z"
-                onChange={handleSp3Upload}
-                className="hidden"
-              />
-            </label>
+            {loadedSp3File ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setLocalLoadedSp3File(null);
+                  if (onSp3Removed) onSp3Removed();
+                }}
+                className="flex-1 py-2 px-2 text-[11px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 text-center"
+                title={`Yüklü SP3 dosyasını kaldır: ${loadedSp3File.fileName}`}
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>.SP3 Kaldır</span>
+              </button>
+            ) : (
+              <label className="flex-1 py-2 px-2 text-[11px] font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-lg shadow-xs transition cursor-pointer flex items-center justify-center gap-1.5 text-center">
+                <Satellite className="w-3 h-3 text-amber-400" />
+                <span>.SP3 / .gz Yükle</span>
+                <input
+                  type="file"
+                  accept=".sp3,.eph,.SP3,.gz,.Z"
+                  onChange={handleSp3Upload}
+                  className="hidden"
+                />
+              </label>
+            )}
             {igsOrbitInfo && (
               <a
                 href={igsOrbitInfo.cddisUrl}

@@ -61,6 +61,7 @@ interface Props {
   onRunRtklibSimulation: () => void;
   onGenerateBaselines?: () => void;
   onSp3Loaded?: (sp3Data: Sp3OrbitData) => void;
+  onSp3Removed?: () => void;
   onUploadAtxFile?: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onNavigateTab?: (tab: string) => void;
   isWorkerProcessing?: boolean;
@@ -84,6 +85,7 @@ export const BaselinesTab: React.FC<Props> = ({
   onRunRtklibSimulation,
   onGenerateBaselines,
   onSp3Loaded,
+  onSp3Removed,
   onUploadAtxFile,
   onNavigateTab,
   isWorkerProcessing = false,
@@ -336,13 +338,23 @@ export const BaselinesTab: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            {onSp3Loaded && (
+            {loadedSp3File && onSp3Removed ? (
+              <button
+                type="button"
+                onClick={onSp3Removed}
+                className="px-3 py-2 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-xl shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
+                title={`Yüklü SP3 dosyasını kaldır: ${loadedSp3File.fileName}`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>.SP3 Kaldır</span>
+              </button>
+            ) : onSp3Loaded ? (
               <label
                 className="px-3 py-2 text-xs font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
                 title="Yalnızca IGS Hassas Yörünge (.SP3 / .sp3.gz) Yükle"
               >
                 <Orbit className="w-3.5 h-3.5 text-amber-600" />
-                <span>{loadedSp3File ? '.SP3 Değiştir' : 'IGS .SP3 Yükle'}</span>
+                <span>IGS .SP3 Yükle</span>
                 <input
                   type="file"
                   accept=".sp3,.eph,.SP3,.gz,.Z"
@@ -350,7 +362,7 @@ export const BaselinesTab: React.FC<Props> = ({
                   className="hidden"
                 />
               </label>
-            )}
+            ) : null}
 
             {stationCount >= 2 && (
               <button

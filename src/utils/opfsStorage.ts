@@ -430,6 +430,13 @@ export async function listSp3FilesInOpfs(): Promise<string[]> {
   return Array.from(names);
 }
 
+export async function deleteSp3FileFromOpfs(fileName: string): Promise<boolean> {
+  memorySp3Cache.delete(fileName);
+  const removedOpfs = await opfsDeleteFile(SP3_DIR_NAME, fileName);
+  await idbDeleteFile(SP3_DIR_NAME, fileName);
+  return removedOpfs;
+}
+
 // ============================================================================
 // Public ANTEX Antenna Calibration Storage APIs (.ATX / .atx)
 // ============================================================================

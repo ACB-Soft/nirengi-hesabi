@@ -68,6 +68,7 @@ import {
   loadRinexFileFromOpfs,
   loadAtxFileFromOpfs,
   loadSp3FileFromOpfs,
+  deleteSp3FileFromOpfs,
   listRinexFilesInOpfs,
   listSp3FilesInOpfs,
   listAtxFilesInOpfs,
@@ -631,6 +632,28 @@ export default function App() {
     setLoadedSp3File(sp3Data.summary);
     showToast(
       `IGS Hassas Yörünge (.SP3) yüklendi: ${sp3Data.summary.fileName} (${sp3Data.summary.satelliteCount} uydu, ${sp3Data.summary.epochCount} epok)`
+    );
+  };
+
+  const handleSp3Removed = async () => {
+    const fileName = loadedSp3File?.fileName;
+    setSp3Orbit(null);
+    setLoadedSp3File(null);
+    try {
+      const existing = await listSp3FilesInOpfs();
+      const targets = new Set<string>(existing);
+      if (fileName) {
+        targets.add(fileName);
+        targets.add(fileName.replace(/\.gz$/i, ''));
+      }
+      await Promise.all(Array.from(targets).map((name) => deleteSp3FileFromOpfs(name)));
+    } catch {
+      // ignore storage cleanup errors
+    }
+    showToast(
+      fileName
+        ? `IGS Hassas Yörünge (.SP3) kaldırıldı: ${fileName}`
+        : 'IGS Hassas Yörünge (.SP3) kaldırıldı.'
     );
   };
 
@@ -1278,6 +1301,7 @@ export default function App() {
             loadedSp3File={loadedSp3File}
             ionoParams={ionoParams}
             onSp3Loaded={handleSp3Loaded}
+            onSp3Removed={handleSp3Removed}
             onUploadNavFile={handleUploadNavFile}
             onNavFilesParsed={handleNavFilesParsed}
             onAtxFilesSaved={handleAtxFilesSaved}
@@ -1306,6 +1330,7 @@ export default function App() {
             onRunRtklibSimulation={handleRunRtklibSimulation}
             onGenerateBaselines={handleGenerateBaselinesFromPoints}
             onSp3Loaded={handleSp3Loaded}
+            onSp3Removed={handleSp3Removed}
             onUploadAtxFile={handleGlobalAtxUpload}
             onNavigateTab={(tab) => setActiveTab(tab as TabKey)}
             isWorkerProcessing={isWorkerProcessing}
