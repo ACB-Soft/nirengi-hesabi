@@ -9,7 +9,7 @@
 import React, { useRef, useState } from 'react';
 import { JobConfig, AdjustmentResult, LoopClosure, Station, IgsSp3File } from '../types/gnss';
 import { ProjectNavFileRef } from '../utils/projectStorage';
-import { calculateAntennaPhaseCenterHeight } from '../utils/geodesy';
+import { calculateAntennaPhaseCenterHeight, ecefToGeodetic } from '../utils/geodesy';
 import {
   FileText,
   Download,
@@ -355,7 +355,7 @@ export const ReportExportTab: React.FC<Props> = ({
             GNSS AĞ DENGELEME VE HESAP RAPORU
           </h1>
           <div className="text-xs text-slate-600 font-medium">
-            Plane + Height (2D Yatay + 1D Düşey) İç Kısıtlı Serbest Ağ Dengelemesi · GRS80 Elipsoidi
+            Plane + Height (2D Yatay + 1D Düşey) İç Kısıtlı Serbest Ağ Dengelemesi · GRS80 Elipsoidi (Elipsoidal Yükseklik h)
           </div>
         </div>
 
@@ -764,7 +764,7 @@ export const ReportExportTab: React.FC<Props> = ({
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
-              1. Dengelenmiş Nokta Koordinatları, %95 PU ve Hata Elipsleri
+              1. Dengelenmiş {config.crsSystem} (DOM {config.dom}°) Koordinatları, %95 PU ve Hata Elipsleri
             </h3>
             <span className="text-[10px] text-slate-500 font-mono">
               Tolerans Sınırı: a &le; {((Number.isFinite(config.horizontalTolerance) && config.horizontalTolerance > 0 ? config.horizontalTolerance : 0.03) * 1000).toFixed(1)} mm · σ_H &le; {((Number.isFinite(config.verticalTolerance) && config.verticalTolerance > 0 ? config.verticalTolerance : 0.05) * 1000).toFixed(1)} mm
@@ -778,9 +778,9 @@ export const ReportExportTab: React.FC<Props> = ({
                   <th className="p-2">Nokta ID</th>
                   <th className="p-2 text-right">TM Sağa Y (m)</th>
                   <th className="p-2 text-right">TM Yukarı X (m)</th>
-                  <th className="p-2 text-right bg-emerald-50/70 text-emerald-950">H_zemin (m)</th>
-                  <th className="p-2 text-right">H_ARP (m)</th>
-                  <th className="p-2 text-right text-indigo-900">H_APC (m)</th>
+                  <th className="p-2 text-right bg-emerald-50/70 text-emerald-950">h_zemin (m)</th>
+                  <th className="p-2 text-right">h_ARP (m)</th>
+                  <th className="p-2 text-right text-indigo-900">h_APC (m)</th>
                   <th className="p-2 text-right">σ_E (mm)</th>
                   <th className="p-2 text-right">σ_N (mm)</th>
                   <th className="p-2 text-right bg-sky-50/70 text-sky-950">PU Yatay %95</th>
@@ -876,10 +876,74 @@ export const ReportExportTab: React.FC<Props> = ({
           </div>
         </div>
 
+        {/* Table 1b: TUREF / ITRF96 (ECEF, Coğrafi & TM) Koordinat Özeti */}
+        <div className="print-avoid-break space-y-2">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+              1b. TUREF / ITRF96 (GRS80) Dengelenmiş Koordinatlar — ECEF, Coğrafi ve TM
+            </h3>
+            <span className="text-[10px] text-slate-500 font-mono">
+              {config.crsSystem} (DOM {config.dom}°) · Elipsoidal Yükseklik (h)
+            </span>
+          </div>
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-left text-[11px] border-collapse font-mono">
+              <thead>
+                <tr className="bg-slate-100 text-slate-800 font-sans font-bold border-b border-slate-200 whitespace-nowrap print:whitespace-normal">
+                  <th className="p-2">Nokta ID</th>
+                  <th className="p-2 text-center">Rol</th>
+                  <th className="p-2 text-right">TUREF ECEF X (m)</th>
+                  <th className="p-2 text-right">TUREF ECEF Y (m)</th>
+                  <th className="p-2 text-right">TUREF ECEF Z (m)</th>
+                  <th className="p-2 text-right">Enlem φ (°)</th>
+                  <th className="p-2 text-right">Boylam λ (°)</th>
+                  <th className="p-2 text-right bg-emerald-50/70 text-emerald-950">h_zemin (m)</th>
+                  <th className="p-2 text-right">TM Sağa Y (m)</th>
+                  <th className="p-2 text-right">TM Yukarı X (m)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 tabular-nums">
+                {Object.values(adjustmentResult.stations).map((st) => {
+                  const hasFixedDatum = adjustmentResult.fixedStationIds.length > 0;
+                  const isFixed = hasFixedDatum && st.isFixed.x && st.isFixed.y && st.isFixed.z;
+                  const ax = st.adjustedX ?? st.x;
+                  const ay = st.adjustedY ?? st.y;
+                  const az = st.adjustedZ ?? st.z;
+                  const hasEcef = Number.isFinite(ax) && Number.isFinite(ay) && Number.isFinite(az) && Math.hypot(ax, ay, az) > 1e6;
+                  const geo = hasEcef ? ecefToGeodetic(ax, ay, az) : null;
+                  const lat = st.adjustedLat ?? geo?.lat ?? st.lat ?? 0;
+                  const lon = st.adjustedLon ?? geo?.lon ?? st.lon ?? 0;
+                  const groundH = st.groundH ?? st.adjustedH ?? st.h ?? geo?.h ?? 0;
+
+                  return (
+                    <tr key={`turef-${st.id}`} className="hover:bg-slate-50">
+                      <td className="p-2 font-sans font-bold text-slate-900">{st.name}</td>
+                      <td className="p-2 text-center font-sans text-[10px] font-semibold text-slate-700">
+                        {isFixed ? 'CORS SABİT' : st.type === 'CORS' ? 'CORS' : 'ROVER'}
+                      </td>
+                      <td className="p-2 text-right text-slate-800">{ax.toFixed(4)}</td>
+                      <td className="p-2 text-right text-slate-800">{ay.toFixed(4)}</td>
+                      <td className="p-2 text-right text-slate-800">{az.toFixed(4)}</td>
+                      <td className="p-2 text-right text-slate-700">{lat.toFixed(8)}</td>
+                      <td className="p-2 text-right text-slate-700">{lon.toFixed(8)}</td>
+                      <td className="p-2 text-right font-bold text-emerald-950 bg-emerald-50/40">{groundH.toFixed(4)}</td>
+                      <td className="p-2 text-right font-bold text-sky-900">{(st.adjustedProjY ?? st.projY).toFixed(4)}</td>
+                      <td className="p-2 text-right font-bold text-sky-900">{(st.adjustedProjX ?? st.projX).toFixed(4)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-[10px] text-slate-500 font-sans">
+            Not: Yükseklik değerleri (<strong>h_zemin</strong>, <strong>h_ARP</strong>, <strong>h_APC</strong>) GRS80 elipsoidal yüksekliktir; jeoit modeli (TG-20 vb.) uygulanmamıştır.
+          </p>
+        </div>
+
         {/* Table 2: Baselines & Residuals */}
         <div className="space-y-2">
           <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
-            2. Çift Fark Baz Vektörleri ve Plane + Height Kalıntıları (vN, vE, vHt)
+            2. Çift Fark Baz Vektörleri (ECEF ΔX, ΔY, ΔZ) ve Kalıntılar (Yerel ENU: vN, vE, vHt)
           </h3>
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
             <table className="w-full text-left text-[11px] border-collapse font-mono">

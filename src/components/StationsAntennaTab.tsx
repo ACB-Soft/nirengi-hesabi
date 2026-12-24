@@ -13,9 +13,6 @@ import {
   Station,
   BaselineVector,
   AntennaHeightType,
-  IgsOrbitInfo,
-  IgsSp3File,
-  IgsClkFile,
   JobConfig,
 } from '../types/gnss';
 import { QcSkyplotTab } from './QcSkyplotTab';
@@ -27,7 +24,7 @@ import {
   getGpsWeekDay,
   getShortAntennaName,
   adjustDateStringToTimeZone,
-  getIgsProductDetails,
+  ecefToGeodetic,
   geodeticToTM,
   reduceApcEcefToGroundMarker,
 } from '../utils/geodesy';
@@ -35,8 +32,6 @@ import {
   BroadcastEphemeris,
   IonoParameters,
   Sp3OrbitData,
-  parseFullSp3File,
-  parseIgsClkSummary,
   parseRinexNavDetailed,
   mergeEphemerisMaps,
 } from '../utils/rinexNavParser';
@@ -54,8 +49,6 @@ import {
   saveRinexFileToOpfs,
   getCachedFilesRecord,
   loadRinexFileFromOpfs,
-  saveSp3FileToOpfs,
-  saveClkFileToOpfs,
 } from '../utils/opfsStorage';
 import {
   loadAllAntexTypesFromOpfs,
@@ -88,14 +81,10 @@ import {
   Edit2,
   Save,
   Compass,
-  Satellite,
-  Download,
   ShieldCheck,
   Info,
   FileCode,
-  Sparkles,
   AlertTriangle,
-  Clock,
 } from 'lucide-react';
 
 interface Props {
@@ -114,15 +103,8 @@ interface Props {
   onClearAllStations: () => void;
   onNavigateTab?: (tab: string) => void;
   ephemerisMap?: Record<string, BroadcastEphemeris[]>;
-  loadedNavFiles?: string[];
   sp3Orbit?: Sp3OrbitData | null;
-  loadedSp3File?: IgsSp3File | null;
-  loadedClkFile?: IgsClkFile | null;
   ionoParams?: IonoParameters;
-  onSp3Loaded?: (sp3Data: Sp3OrbitData) => void;
-  onSp3Removed?: () => void;
-  onClkLoaded?: (clkFile: IgsClkFile) => void;
-  onClkRemoved?: () => void;
   onUploadNavFile?: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onNavFilesParsed?: (
     satellites: Record<string, BroadcastEphemeris[]>,
@@ -150,15 +132,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
   onClearAllStations,
   onNavigateTab,
   ephemerisMap = {},
-  loadedNavFiles = [],
   sp3Orbit = null,
-  loadedSp3File: parentLoadedSp3File = null,
-  loadedClkFile: parentLoadedClkFile = null,
   ionoParams,
-  onSp3Loaded,
-  onSp3Removed,
-  onClkLoaded,
-  onClkRemoved,
   onUploadNavFile: _onUploadNavFile,
   onNavFilesParsed,
   onAtxFilesSaved,
@@ -203,37 +178,20 @@ export const StationsAntennaTab: React.FC<Props> = ({
   const [isAntennaModalOpen, setIsAntennaModalOpen] = useState(false);
   const [antennaModalStationId, setAntennaModalStationId] = useState<string>('');
 
-  // IGS Orbit Product State
-  const [localLoadedSp3File, setLocalLoadedSp3File] = useState<IgsSp3File | null>(null);
-  const loadedSp3File = parentLoadedSp3File ?? localLoadedSp3File;
-  const [localLoadedClkFile, setLocalLoadedClkFile] = useState<IgsClkFile | null>(null);
-  const loadedClkFile = parentLoadedClkFile ?? localLoadedClkFile;
+  // Coordinate display mode for main station table
+  const [coordDisplayMode, setCoordDisplayMode] = useState<'cartesian' | 'geographic' | 'grid'>('cartesian');
   const [isRunningSpp, setIsRunningSpp] = useState(false);
   const [isUploadingRinex, setIsUploadingRinex] = useState(false);
 
-  // Detect earliest observation date from all loaded stations
-  const earliestObsDateStr = useMemo(() => {
-    for (const st of sortedStations) {
-      if (st.occupation?.firstEpochDate) return st.occupation.firstEpochDate;
-      if (st.observationDateStr) return st.observationDateStr;
-    }
-    return undefined;
-  }, [sortedStations]);
-
-  const earliestEpochDecimal = useMemo(() => {
-    for (const st of sortedStations) {
-      if (st.observationDateStr) {
-        const d = new Date(st.observationDateStr.replace(' GPS', ''));
-        if (!isNaN(d.getTime())) return d.getFullYear() + (d.getMonth() + 1) / 12;
-      }
-    }
-    return 2026.0;
-  }, [sortedStations]);
-
-  const igsOrbitInfo: IgsOrbitInfo | null = useMemo(() => {
-    if (!earliestObsDateStr && !earliestEpochDecimal) return null;
-    return getIgsProductDetails(earliestObsDateStr, earliestEpochDecimal);
-  }, [earliestObsDateStr, earliestEpochDecimal]);
+  const formatDms = (deg: number, isLat: boolean) => {
+    const abs = Math.abs(deg);
+    const d = Math.floor(abs);
+    const mFloat = (abs - d) * 60;
+    const m = Math.floor(mFloat);
+    const s = (mFloat - m) * 60;
+    const dir = isLat ? (deg >= 0 ? 'K' : 'G') : deg >= 0 ? 'D' : 'B';
+    return `${d}° ${String(m).padStart(2, '0')}' ${s.toFixed(5).padStart(8, '0')}" ${dir}`;
+  };
 
   const [catalogVersion, setCatalogVersion] = useState(0);
   const [loadedAtxTypes, setLoadedAtxTypes] = useState<Set<string>>(() => new Set());
@@ -543,93 +501,6 @@ export const StationsAntennaTab: React.FC<Props> = ({
   };
 
   /**
-   * Handle SP3 Precise Orbit File Upload (supports .sp3, .eph, and .gz / .SP3.gz)
-   */
-  const handleSp3Upload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    try {
-      let text = '';
-      const isGz = file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip');
-      if (isGz) {
-        const ds = new DecompressionStream('gzip');
-        const stream = file.stream().pipeThrough(ds);
-        text = await new Response(stream).text();
-      } else {
-        text = await file.text();
-      }
-
-      if (!text) {
-        setUploadFeedback('Dosya içeriği boş veya okunamadı.');
-        return;
-      }
-
-      const sp3StorageName = isGz ? file.name.replace(/\.gz$/i, '') : file.name;
-      const sp3Data = parseFullSp3File(text, sp3StorageName);
-      if (sp3Data) {
-        const sp3FileToSave = isGz
-          ? new File([text], sp3StorageName, { type: 'text/plain', lastModified: file.lastModified })
-          : file;
-        await saveSp3FileToOpfs(sp3FileToSave).catch(() => {});
-        setLocalLoadedSp3File(sp3Data.summary);
-        if (onSp3Loaded) onSp3Loaded(sp3Data);
-        setUploadFeedback(
-          `IGS Hassas Yörünge Dosyası (.SP3) yüklendi: ${sp3StorageName} (Hafta: ${sp3Data.summary.gpsWeek}-${sp3Data.summary.dayOfWeek}, ${sp3Data.summary.satelliteCount} Uydu, ${sp3Data.summary.epochCount} Epok). 10-Noktalı Lagrange enterpolasyonu aktif.`
-        );
-      } else {
-        setUploadFeedback('Geçerli bir IGS .SP3 hassas yörünge dosyası formatı tespit edilemedi.');
-      }
-    } catch (err: any) {
-      setUploadFeedback(`SP3 dosyası okunurken hata oluştu: ${err?.message || err}`);
-    }
-    e.target.value = '';
-  };
-
-  const handleClkUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    try {
-      let text = '';
-      const isGz = file.name.toLowerCase().endsWith('.gz') || file.type.includes('gzip');
-      if (isGz) {
-        const ds = new DecompressionStream('gzip');
-        const stream = file.stream().pipeThrough(ds);
-        text = await new Response(stream).text();
-      } else {
-        text = await file.text();
-      }
-
-      if (!text) {
-        setUploadFeedback('CLK dosya içeriği boş veya okunamadı.');
-        return;
-      }
-
-      const clkStorageName = isGz ? file.name.replace(/\.gz$/i, '') : file.name;
-      const clkFileToSave = isGz
-        ? new File([text], clkStorageName, { type: 'text/plain', lastModified: file.lastModified })
-        : file;
-      const summary = parseIgsClkSummary(text, clkStorageName, clkFileToSave.size);
-      if (summary) {
-        await saveClkFileToOpfs(clkFileToSave).catch(() => {});
-        setLocalLoadedClkFile(summary);
-        if (onClkLoaded) onClkLoaded(summary);
-        setUploadFeedback(
-          `IGS Uydu Saat Dosyası (.CLK) yüklendi: ${clkStorageName}${
-            summary.satelliteCount ? ` (${summary.satelliteCount} uydu)` : ''
-          }. SP3 ile birlikte hassas yörünge+saat çözümünde kullanılacaktır.`
-        );
-      } else {
-        setUploadFeedback('Geçerli bir IGS / RINEX uydu saat (.CLK) dosyası tespit edilemedi.');
-      }
-    } catch (err: any) {
-      setUploadFeedback(`CLK dosyası okunurken hata oluştu: ${err?.message || err}`);
-    }
-    e.target.value = '';
-  };
-
-  /**
    * Computes Weighted Least-Squares Multi-GNSS SPP initial coordinates from real RINEX files
    */
   const handleRunBatchSpp = async (autoTriggered = false) => {
@@ -714,7 +585,6 @@ export const StationsAntennaTab: React.FC<Props> = ({
     }
   };
 
-  const navSatCount = Object.keys(ephemerisMap).length;
 
 
 
@@ -743,7 +613,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
               İstasyonlar, RINEX ve Gözlem Verileri
             </h2>
             <p className="text-xs text-slate-500 mt-1">
-              Rover ve TUSAGA sabit istasyonlarının RINEX gözlemleri, anten yükseklikleri ve IGS hassas yörünge verileri.
+              Rover ve TUSAGA sabit istasyonlarının RINEX gözlemleri ve anten yükseklikleri. IGS Hassas Yörünge (.SP3 / .CLK) dosyalarını <strong>Baz Çözümleri</strong> sekmesinden yükleyebilirsiniz.
             </p>
           </div>
 
@@ -956,8 +826,8 @@ export const StationsAntennaTab: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 3 Main Action Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* 2 Main Action Cards Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Card 1: Dengelenecek Noktalar (Rover) */}
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-col justify-between hover:border-sky-300 transition">
           <div className="space-y-2">
@@ -1026,139 +896,6 @@ export const StationsAntennaTab: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Card 3: IGS Hassas Yörünge (.SP3) */}
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-col justify-between hover:border-amber-300 transition">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center font-bold text-xs">
-                3
-              </span>
-              <div className="flex items-center gap-1">
-                <span
-                  className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                    navSatCount > 0
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                      : 'bg-slate-50 text-slate-600 border-slate-200'
-                  }`}
-                  title={loadedNavFiles.length > 0 ? loadedNavFiles.join(', ') : 'RINEX Navigasyon (.n / .g)'}
-                >
-                  {navSatCount > 0
-                    ? loadedNavFiles.length > 0
-                      ? `NAV (${loadedNavFiles.length} dosya · ${navSatCount} SV)`
-                      : `NAV (${navSatCount} SV)`
-                    : '.g/.n Bekleniyor'}
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                    loadedSp3File
-                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                      : 'bg-amber-50 text-amber-800 border-amber-200'
-                  }`}
-                >
-                  {loadedSp3File ? `● SP3 (${loadedSp3File.satelliteCount} SV)` : igsOrbitInfo ? `${igsOrbitInfo.productType}` : 'SP3 GEREKLİ'}
-                </span>
-              </div>
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5">
-                <h3 className="text-xs font-bold text-slate-900">IGS Hassas Yörünge (.SP3)</h3>
-                <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-              </div>
-              <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
-                {loadedSp3File
-                  ? `${loadedSp3File.fileName} aktif${loadedClkFile ? ` · CLK: ${loadedClkFile.fileName}` : ' · CLK önerilir'}.`
-                  : igsOrbitInfo
-                  ? `Hafta: ${igsOrbitInfo.gpsWeek}-${igsOrbitInfo.dayOfWeek} (DOY ${igsOrbitInfo.doy}). SP3+CLK isteğe bağlıdır; yoksa yayın efemerisi (NAV) kullanılır.`
-                  : 'İsteğe bağlı hassas yörünge (.SP3) ve uydu saati (.CLK) dosyalarını yükleyebilirsiniz.'}
-              </p>
-            </div>
-          </div>
-
-          <div className="pt-3 mt-3 border-t border-slate-100 space-y-1.5">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {loadedSp3File ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLocalLoadedSp3File(null);
-                    if (onSp3Removed) onSp3Removed();
-                  }}
-                  className="flex-1 py-2 px-2 text-[11px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 text-center"
-                  title={`Yüklü SP3 dosyasını kaldır: ${loadedSp3File.fileName}`}
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>.SP3 Kaldır</span>
-                </button>
-              ) : (
-                <label className="flex-1 py-2 px-2 text-[11px] font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-lg shadow-xs transition cursor-pointer flex items-center justify-center gap-1.5 text-center">
-                  <Satellite className="w-3 h-3 text-amber-400" />
-                  <span>.SP3 / .gz Yükle</span>
-                  <input
-                    type="file"
-                    accept=".sp3,.eph,.SP3,.gz,.Z"
-                    onChange={handleSp3Upload}
-                    className="hidden"
-                  />
-                </label>
-              )}
-              {igsOrbitInfo && (
-                <a
-                  href={igsOrbitInfo.cddisUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="py-2 px-2 text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg transition inline-flex items-center gap-1"
-                  title={`NASA EarthData (CDDIS) ${igsOrbitInfo.productName} indir`}
-                >
-                  <Download className="w-3 h-3 text-amber-700" />
-                </a>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {loadedClkFile ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLocalLoadedClkFile(null);
-                    if (onClkRemoved) onClkRemoved();
-                  }}
-                  className="flex-1 py-1.5 px-2 text-[11px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 text-center"
-                  title={`Yüklü CLK dosyasını kaldır: ${loadedClkFile.fileName}`}
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>.CLK Kaldır</span>
-                </button>
-              ) : (
-                <label className="flex-1 py-1.5 px-2 text-[11px] font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 text-center">
-                  <Clock className="w-3 h-3 text-sky-600" />
-                  <span>.CLK / .gz Yükle</span>
-                  <input
-                    type="file"
-                    accept=".clk,.CLK,.gz,.Z"
-                    onChange={handleClkUpload}
-                    className="hidden"
-                  />
-                </label>
-              )}
-              {igsOrbitInfo && (
-                <a
-                  href={igsOrbitInfo.ignFolderUrl || `https://igs.ign.fr/pub/igs/products/${igsOrbitInfo.gpsWeek}/`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="py-1.5 px-2 text-[11px] font-bold bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 rounded-lg transition inline-flex items-center gap-1"
-                  title={`IGN açık klasörünü aç (Hafta ${igsOrbitInfo.gpsWeek}) — Aranan CLK: ${igsOrbitInfo.clkName}`}
-                >
-                  <Download className="w-3 h-3 text-sky-700" />
-                </a>
-              )}
-            </div>
-            {igsOrbitInfo && !loadedClkFile && (
-              <div className="text-[10px] text-slate-500 font-mono truncate" title={igsOrbitInfo.clkName}>
-                Klasör: Hafta {igsOrbitInfo.gpsWeek} · Örn: {igsOrbitInfo.clkName}
-              </div>
-            )}
-          </div>
-        </div>
       </div>
 
       {/* Empty State */}
@@ -1171,7 +908,7 @@ export const StationsAntennaTab: React.FC<Props> = ({
             <h3 className="text-base font-bold text-slate-800">Yüklü Nokta ve RINEX Verisi Bulunmuyor</h3>
             <p className="text-xs text-slate-500 max-w-xl mx-auto leading-relaxed">
               Ölçülerinize ait <code>.o, .g, .n</code> (gözlem ve navigasyon) dosyalarını yukarıdaki{' '}
-              <strong>Rover RINEX (.o, .g, .n) Yükle</strong> veya <strong>TUSAGA RINEX (.o, .g, .n) Yükle</strong> butonlarından topluca seçip aktarabilirsiniz. Ardından <code>.SP3</code> yüklendiğinde SPP çözümü otomatik başlatılır.
+              <strong>Rover RINEX (.o, .g, .n) Yükle</strong> veya <strong>TUSAGA RINEX (.o, .g, .n) Yükle</strong> butonlarından topluca seçip aktarabilirsiniz. İsteğe bağlı <code>.SP3 / .CLK</code> hassas yörünge dosyaları <strong>Baz Çözümleri</strong> sekmesinden yüklenir.
             </p>
           </div>
 
@@ -1211,7 +948,50 @@ export const StationsAntennaTab: React.FC<Props> = ({
                 Gözlem ve İstasyon Listesi ({sortedStations.length} Nokta: {roverStations.length} Rover, {corsStations.length} CORS)
               </h3>
             </div>
-            <div className="flex items-center gap-3 text-xs text-slate-500 font-medium flex-wrap">
+            <div className="flex items-center gap-2.5 text-xs text-slate-500 font-medium flex-wrap">
+              {/* Coordinate Display System Switcher */}
+              <div
+                className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200"
+                role="group"
+                aria-label="Koordinat Sistemi Görünümü"
+              >
+                <button
+                  type="button"
+                  onClick={() => setCoordDisplayMode('cartesian')}
+                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer ${
+                    coordDisplayMode === 'cartesian'
+                      ? 'bg-slate-900 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                  }`}
+                  title="Yer merkezli kartezyen koordinatlar (ECEF X, Y, Z)"
+                >
+                  Kartezyen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCoordDisplayMode('geographic')}
+                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer ${
+                    coordDisplayMode === 'geographic'
+                      ? 'bg-slate-900 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                  }`}
+                  title="GRS80 elipsoidal coğrafi koordinatlar (Enlem φ, Boylam λ)"
+                >
+                  Coğrafi
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCoordDisplayMode('grid')}
+                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer ${
+                    coordDisplayMode === 'grid'
+                      ? 'bg-slate-900 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                  }`}
+                  title={`TUREF-TM projeksiyon grid koordinatları (DOM ${dom}°)`}
+                >
+                  Grid
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => void handleRunBatchSpp(false)}
@@ -1237,9 +1017,28 @@ export const StationsAntennaTab: React.FC<Props> = ({
                 <tr className="bg-slate-100 text-slate-800 font-semibold whitespace-nowrap">
                   <th className="py-2 px-1.5 text-center border border-slate-300">Nokta Adı</th>
                   <th className="py-2 px-1.5 text-center border border-slate-300">Nokta Tipi</th>
-                  <th className="py-2 px-1.5 text-center border border-slate-300">Y (Sağa - m)</th>
-                  <th className="py-2 px-1.5 text-center border border-slate-300">X (Yukarı - m)</th>
-                  <th className="py-2 px-1.5 text-center border border-slate-300">Z (Elipsoid - m)</th>
+                  {coordDisplayMode === 'cartesian' && (
+                    <>
+                      <th className="py-2 px-1.5 text-center border border-slate-300" title="RINEX APPROX / SPP yer merkezli kartezyen X koordinatı">ECEF X (m)</th>
+                      <th className="py-2 px-1.5 text-center border border-slate-300" title="RINEX APPROX / SPP yer merkezli kartezyen Y koordinatı">ECEF Y (m)</th>
+                      <th className="py-2 px-1.5 text-center border border-slate-300" title="RINEX APPROX / SPP yer merkezli kartezyen Z koordinatı">ECEF Z (m)</th>
+                    </>
+                  )}
+                  {coordDisplayMode === 'geographic' && (
+                    <>
+                      <th className="py-2 px-1.5 text-center border border-slate-300" title="GRS80 elipsoidal enlem (derece)">Enlem φ (°)</th>
+                      <th className="py-2 px-1.5 text-center border border-slate-300" title="GRS80 elipsoidal boylam (derece)">Boylam λ (°)</th>
+                    </>
+                  )}
+                  {coordDisplayMode === 'grid' && (
+                    <>
+                      <th className="py-2 px-1.5 text-center border border-slate-300" title={`TM Sağa / Doğu koordinatı (DOM ${dom}°)`}>TM Sağa Y (m)</th>
+                      <th className="py-2 px-1.5 text-center border border-slate-300" title={`TM Yukarı / Kuzey koordinatı (DOM ${dom}°)`}>TM Yukarı X (m)</th>
+                    </>
+                  )}
+                  {coordDisplayMode !== 'cartesian' && (
+                    <th className="py-2 px-1.5 text-center border border-slate-300" title="GRS80 elipsoidal yükseklik (jeoit modeli uygulanmamıştır)">h Elip. (m)</th>
+                  )}
                   <th className="py-2 px-1.5 text-center border border-slate-300">GNSS Anteni</th>
                   <th className="py-2 px-1.5 text-center border border-slate-300">ATX Durumu</th>
                   <th className="py-2 px-1.5 text-center border border-slate-300">Alet Yük. / Tipi</th>
@@ -1297,20 +1096,68 @@ export const StationsAntennaTab: React.FC<Props> = ({
                         </button>
                       </td>
 
-                      {/* 3. Y (Sağa Değer) */}
-                      <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
-                        {(st.projY || 0).toFixed(3)}
-                      </td>
+                      {/* Dynamic Coordinates: Kartezyen (ECEF) / Coğrafi (φ, λ) / Grid (TM) + h Elip. */}
+                      {(() => {
+                        const hasEcef = (st.x || 0) !== 0 || (st.y || 0) !== 0 || (st.z || 0) !== 0;
+                        const geoFallback =
+                          (st.lat || 0) === 0 && (st.lon || 0) === 0 && hasEcef
+                            ? ecefToGeodetic(st.x, st.y, st.z)
+                            : null;
+                        const lat = geoFallback ? geoFallback.lat : st.lat || 0;
+                        const lon = geoFallback ? geoFallback.lon : st.lon || 0;
+                        const h = geoFallback ? geoFallback.h : st.h || 0;
+                        const tmFallback =
+                          (st.projY || 0) === 0 && (st.projX || 0) === 0 && (lat !== 0 || lon !== 0)
+                            ? geodeticToTM(lat, lon, dom)
+                            : null;
+                        const projY = tmFallback ? tmFallback.projY : st.projY || 0;
+                        const projX = tmFallback ? tmFallback.projX : st.projX || 0;
 
-                      {/* 4. X (Yukarı Değer) */}
-                      <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
-                        {(st.projX || 0).toFixed(3)}
-                      </td>
+                        const allCoordsTitle = `ECEF: X=${(st.x || 0).toFixed(3)}, Y=${(st.y || 0).toFixed(3)}, Z=${(st.z || 0).toFixed(3)} m | Coğrafi: ${formatDms(lat, true)}, ${formatDms(lon, false)} (${lat.toFixed(6)}°, ${lon.toFixed(6)}°) · h=${h.toFixed(3)} m | TM (DOM ${dom}°): Y=${projY.toFixed(3)} m, X=${projX.toFixed(3)} m`;
 
-                      {/* 5. Z (Elipsoidal Kot - Zemin) */}
-                      <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
-                        {(st.h || 0).toFixed(3)}
-                      </td>
+                        return (
+                          <>
+                            {coordDisplayMode === 'cartesian' && (
+                              <>
+                                <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap" title={allCoordsTitle}>
+                                  {(st.x || 0).toFixed(3)}
+                                </td>
+                                <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap" title={allCoordsTitle}>
+                                  {(st.y || 0).toFixed(3)}
+                                </td>
+                                <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap" title={allCoordsTitle}>
+                                  {(st.z || 0).toFixed(3)}
+                                </td>
+                              </>
+                            )}
+                            {coordDisplayMode === 'geographic' && (
+                              <>
+                                <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap" title={`${formatDms(lat, true)} · ${allCoordsTitle}`}>
+                                  {lat.toFixed(8)}°
+                                </td>
+                                <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap" title={`${formatDms(lon, false)} · ${allCoordsTitle}`}>
+                                  {lon.toFixed(8)}°
+                                </td>
+                              </>
+                            )}
+                            {coordDisplayMode === 'grid' && (
+                              <>
+                                <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap" title={allCoordsTitle}>
+                                  {projY.toFixed(3)}
+                                </td>
+                                <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap" title={allCoordsTitle}>
+                                  {projX.toFixed(3)}
+                                </td>
+                              </>
+                            )}
+                            {coordDisplayMode !== 'cartesian' && (
+                              <td className="py-2 px-1.5 text-center border border-slate-200 font-mono tabular-nums font-semibold text-slate-700 whitespace-nowrap" title="GRS80 elipsoidal yükseklik (h)">
+                                {h.toFixed(3)}
+                              </td>
+                            )}
+                          </>
+                        );
+                      })()}
 
                       {/* 6. GNSS Anteni */}
                       <td className="py-2 px-1.5 text-center border border-slate-200 whitespace-nowrap">

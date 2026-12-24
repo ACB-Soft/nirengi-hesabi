@@ -8,7 +8,7 @@
  */
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { BaselineVector, Station, IgsSp3File, IgsClkFile, JobConfig, WorkerProgressMessage } from '../types/gnss';
+import { BaselineVector, Station, IgsSp3File, IgsClkFile, IgsOrbitInfo, JobConfig, WorkerProgressMessage } from '../types/gnss';
 import {
   batchProcessNetworkBaselinesRtklib,
   RtklibNetworkFailure,
@@ -29,8 +29,10 @@ import {
   Orbit,
   Clock,
   Printer,
+  Download,
 } from 'lucide-react';
 import { BroadcastEphemeris, IonoParameters, Sp3OrbitData, parseFullSp3File, parseIgsClkSummary } from '../utils/rinexNavParser';
+import { getIgsProductDetails } from '../utils/geodesy';
 import { getUnconfirmedHeightTypeStations } from '../utils/antennaCatalogManager';
 import {
   getBlockedDurationStations,
@@ -132,6 +134,30 @@ export const BaselinesTab: React.FC<Props> = ({
   const hasSp3Orbit = !!sp3Orbit || !!loadedSp3File;
   const hasNavFiles = loadedNavFiles.length > 0;
   const hasAtxFile = uploadedAtxFiles.length > 0 || opfsHasAtx;
+
+  // Detect earliest observation date from loaded stations for IGS orbit product info & download links
+  const earliestObsDateStr = useMemo(() => {
+    for (const st of stationList) {
+      if (st.occupation?.firstEpochDate) return st.occupation.firstEpochDate;
+      if (st.observationDateStr) return st.observationDateStr;
+    }
+    return undefined;
+  }, [stationList]);
+
+  const earliestEpochDecimal = useMemo(() => {
+    for (const st of stationList) {
+      if (st.observationDateStr) {
+        const d = new Date(st.observationDateStr.replace(' GPS', ''));
+        if (!isNaN(d.getTime())) return d.getFullYear() + (d.getMonth() + 1) / 12;
+      }
+    }
+    return 2026.0;
+  }, [stationList]);
+
+  const igsOrbitInfo: IgsOrbitInfo | null = useMemo(() => {
+    if (!earliestObsDateStr && !earliestEpochDecimal) return null;
+    return getIgsProductDetails(earliestObsDateStr, earliestEpochDecimal);
+  }, [earliestObsDateStr, earliestEpochDecimal]);
   const isSolveBlocked =
     unconfirmedHeightStations.length > 0 ||
     blockedDurationStations.length > 0 ||
@@ -452,58 +478,6 @@ export const BaselinesTab: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            {loadedSp3File && onSp3Removed ? (
-              <button
-                type="button"
-                onClick={onSp3Removed}
-                className="px-3 py-2 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-xl shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
-                title={`Yüklü SP3 dosyasını kaldır: ${loadedSp3File.fileName}`}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>.SP3 Kaldır</span>
-              </button>
-            ) : onSp3Loaded ? (
-              <label
-                className="px-3 py-2 text-xs font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
-                title="Yalnızca IGS Hassas Yörünge (.SP3 / .sp3.gz) Yükle"
-              >
-                <Orbit className="w-3.5 h-3.5 text-amber-600" />
-                <span>IGS .SP3 Yükle</span>
-                <input
-                  type="file"
-                  accept=".sp3,.eph,.SP3,.gz,.Z"
-                  onChange={handleSp3FileUpload}
-                  className="hidden"
-                />
-              </label>
-            ) : null}
-
-            {loadedClkFile && onClkRemoved ? (
-              <button
-                type="button"
-                onClick={onClkRemoved}
-                className="px-3 py-2 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-xl shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
-                title={`Yüklü CLK dosyasını kaldır: ${loadedClkFile.fileName}`}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>.CLK Kaldır</span>
-              </button>
-            ) : onClkLoaded ? (
-              <label
-                className="px-3 py-2 text-xs font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
-                title="IGS Uydu Saat Dosyası (.CLK / .clk.gz) Yükle"
-              >
-                <Clock className="w-3.5 h-3.5 text-sky-600" />
-                <span>IGS .CLK Yükle</span>
-                <input
-                  type="file"
-                  accept=".clk,.CLK,.gz,.Z"
-                  onChange={handleClkFileUpload}
-                  className="hidden"
-                />
-              </label>
-            ) : null}
-
             {stationCount >= 2 && (
               <button
                 onClick={() => {
@@ -724,30 +698,129 @@ export const BaselinesTab: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Orbit Status Badge */}
+        {/* IGS Hassas Yörünge (.SP3) & Uydu Saatleri (.CLK) Panel */}
         {!isWorkerProcessing && (
           <div
-            className={`mt-3 p-2.5 rounded-xl text-xs flex items-center justify-between font-medium border ${
+            className={`mt-4 p-3.5 rounded-xl text-xs border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
               hasSp3Orbit
                 ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
                 : hasNavFiles
-                ? 'bg-sky-50 border-sky-200 text-sky-950'
+                ? 'bg-sky-50/70 border-sky-200 text-sky-950'
                 : 'bg-amber-50 border-amber-300 text-amber-950'
             }`}
           >
-            <div className="flex items-center gap-2">
-              <Orbit className={`w-4 h-4 ${hasSp3Orbit ? 'text-emerald-600' : hasNavFiles ? 'text-sky-600' : 'text-amber-600'}`} />
-              <span>
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Orbit className={`w-4 h-4 shrink-0 ${hasSp3Orbit ? 'text-emerald-600' : hasNavFiles ? 'text-sky-600' : 'text-amber-600'}`} />
+                <span className="font-bold text-slate-900">IGS Hassas Yörünge (.SP3) &amp; Uydu Saatleri (.CLK)</span>
+                <span className="text-[10px] font-mono bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700 font-semibold">
+                  {loadedSp3File ? 'SP3 + NAV' : hasNavFiles ? 'NAV' : 'NAV Zorunlu'}
+                </span>
+                {loadedSp3File && (
+                  <span className="text-[10px] font-mono bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded font-bold">
+                    ● SP3 ({loadedSp3File.satelliteCount} SV)
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-700 leading-relaxed">
                 {loadedSp3File
-                  ? `● IGS .SP3 Hassas Yörünge Aktif: ${loadedSp3File.fileName} (${loadedSp3File.satelliteCount} Uydu) · NAV: ${loadedNavFiles.length} dosya`
+                  ? `${loadedSp3File.fileName} aktif${loadedClkFile ? ` · CLK: ${loadedClkFile.fileName}` : ' · CLK önerilir'} · NAV: ${loadedNavFiles.length} dosya`
                   : hasNavFiles
-                  ? `● Yayın efemerisi (NAV) aktif: ${loadedNavFiles.length} dosya (SP3 isteğe bağlı)`
-                  : '▲ En az bir RINEX navigasyon (.nav/.n/.g) dosyası yüklenmelidir.'}
-              </span>
+                  ? `Yayın efemerisi (NAV) aktif (${loadedNavFiles.length} dosya). ${
+                      igsOrbitInfo
+                        ? `Hafta: ${igsOrbitInfo.gpsWeek}-${igsOrbitInfo.dayOfWeek} (DOY ${igsOrbitInfo.doy}) — `
+                        : ''
+                    }SP3 + CLK isteğe bağlıdır.`
+                  : 'En az bir RINEX navigasyon (.nav/.n/.g) dosyası yüklenmelidir. İsteğe bağlı .SP3 ve .CLK yükleyebilirsiniz.'}
+              </p>
+              {igsOrbitInfo && !loadedClkFile && (
+                <div className="text-[10px] text-slate-500 font-mono truncate" title={igsOrbitInfo.clkName}>
+                  Önerilen klasör: Hafta {igsOrbitInfo.gpsWeek} · Örn. CLK: {igsOrbitInfo.clkName}
+                </div>
+              )}
             </div>
-            <span className="text-[10px] font-mono bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700">
-              {loadedSp3File ? 'SP3 + NAV' : hasNavFiles ? 'NAV' : 'NAV Zorunlu'}
-            </span>
+
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              {/* SP3 Upload / Remove + CDDIS Download */}
+              <div className="inline-flex items-center gap-1">
+                {loadedSp3File && onSp3Removed ? (
+                  <button
+                    type="button"
+                    onClick={onSp3Removed}
+                    className="px-3 py-1.5 text-[11px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg transition flex items-center gap-1.5 cursor-pointer"
+                    title={`Yüklü SP3 dosyasını kaldır: ${loadedSp3File.fileName}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>.SP3 Kaldır</span>
+                  </button>
+                ) : onSp3Loaded ? (
+                  <label
+                    className="px-3 py-1.5 text-[11px] font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-lg shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
+                    title="IGS Hassas Yörünge (.SP3 / .sp3.gz) Yükle"
+                  >
+                    <Orbit className="w-3.5 h-3.5 text-amber-400" />
+                    <span>.SP3 / .gz Yükle</span>
+                    <input
+                      type="file"
+                      accept=".sp3,.eph,.SP3,.gz,.Z"
+                      onChange={handleSp3FileUpload}
+                      className="hidden"
+                    />
+                  </label>
+                ) : null}
+                {igsOrbitInfo && (
+                  <a
+                    href={igsOrbitInfo.cddisUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="p-1.5 text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg transition inline-flex items-center gap-1"
+                    title={`NASA EarthData (CDDIS) ${igsOrbitInfo.productName} indir`}
+                  >
+                    <Download className="w-3.5 h-3.5 text-amber-700" />
+                  </a>
+                )}
+              </div>
+
+              {/* CLK Upload / Remove + IGN Folder Link */}
+              <div className="inline-flex items-center gap-1">
+                {loadedClkFile && onClkRemoved ? (
+                  <button
+                    type="button"
+                    onClick={onClkRemoved}
+                    className="px-3 py-1.5 text-[11px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg transition flex items-center gap-1.5 cursor-pointer"
+                    title={`Yüklü CLK dosyasını kaldır: ${loadedClkFile.fileName}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>.CLK Kaldır</span>
+                  </button>
+                ) : onClkLoaded ? (
+                  <label
+                    className="px-3 py-1.5 text-[11px] font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-lg shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
+                    title="IGS Uydu Saat Dosyası (.CLK / .clk.gz) Yükle"
+                  >
+                    <Clock className="w-3.5 h-3.5 text-sky-600" />
+                    <span>.CLK / .gz Yükle</span>
+                    <input
+                      type="file"
+                      accept=".clk,.CLK,.gz,.Z"
+                      onChange={handleClkFileUpload}
+                      className="hidden"
+                    />
+                  </label>
+                ) : null}
+                {igsOrbitInfo && (
+                  <a
+                    href={igsOrbitInfo.ignFolderUrl || `https://igs.ign.fr/pub/igs/products/${igsOrbitInfo.gpsWeek}/`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="p-1.5 text-[11px] font-bold bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 rounded-lg transition inline-flex items-center gap-1"
+                    title={`IGN açık klasörünü aç (Hafta ${igsOrbitInfo.gpsWeek}) — Aranan CLK: ${igsOrbitInfo.clkName}`}
+                  >
+                    <Download className="w-3.5 h-3.5 text-sky-700" />
+                  </a>
+                )}
+              </div>
+            </div>
           </div>
         )}
 
@@ -848,9 +921,9 @@ export const BaselinesTab: React.FC<Props> = ({
                   <th className="py-2.5 px-3">Baz ID</th>
                   <th className="py-2.5 px-3">Başlangıç → Bitiş</th>
                   <th className="py-2.5 px-3 text-right">Uzunluk (m)</th>
-                  <th className="py-2.5 px-3 text-right">ΔX (m)</th>
-                  <th className="py-2.5 px-3 text-right">ΔY (m)</th>
-                  <th className="py-2.5 px-3 text-right">ΔZ (m)</th>
+                  <th className="py-2.5 px-3 text-right" title="Yer merkezli kartezyen (ECEF) baz bileşeni ΔX">ECEF ΔX (m)</th>
+                  <th className="py-2.5 px-3 text-right" title="Yer merkezli kartezyen (ECEF) baz bileşeni ΔY">ECEF ΔY (m)</th>
+                  <th className="py-2.5 px-3 text-right" title="Yer merkezli kartezyen (ECEF) baz bileşeni ΔZ">ECEF ΔZ (m)</th>
                   <th className="py-2.5 px-3 text-center">Çözüm</th>
                   <th className="py-2.5 px-3 text-left">Tanı / Model</th>
                   <th className="py-2.5 px-3 text-center">Ratio</th>

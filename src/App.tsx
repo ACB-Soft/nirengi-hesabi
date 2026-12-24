@@ -1542,15 +1542,8 @@ export default function App() {
             onClearAllStations={handleClearAllStations}
             onNavigateTab={(tab) => navigateToTab(tab as TabKey)}
             ephemerisMap={ephemerisMap}
-            loadedNavFiles={loadedNavFiles}
             sp3Orbit={sp3Orbit}
-            loadedSp3File={loadedSp3File}
-            loadedClkFile={loadedClkFile}
             ionoParams={ionoParams}
-            onSp3Loaded={handleSp3Loaded}
-            onSp3Removed={handleSp3Removed}
-            onClkLoaded={handleClkLoaded}
-            onClkRemoved={handleClkRemoved}
             onUploadNavFile={handleUploadNavFile}
             onNavFilesParsed={handleNavFilesParsed}
             onAtxFilesSaved={handleAtxFilesSaved}
