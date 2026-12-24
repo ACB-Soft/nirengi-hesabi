@@ -1349,9 +1349,9 @@ export default function App() {
               <AlertTriangle className="w-3.5 h-3.5" />
             </div>
             <div className="leading-snug">
-              <strong className="font-bold text-amber-950">BİLGİLENDİRME (Geliştirme &amp; Test Aşaması):</strong>{' '}
+              <strong className="font-bold text-amber-950">BİLGİLENDİRME:</strong>{' '}
               <span className="text-amber-900">
-                Uygulama aktif geliştirme ve test aşamasındadır. Üretilen baz çözümleri ve serbest ağ dengelemesi sonuçları nihai proje onayları öncesinde kontrol edilmeli ve doğrulanmalıdır.
+                Uygulama aktif geliştirme ve test aşamasındadır. Üretilen baz çözümleri ve serbest ağ dengelemesi sonuçları doğrulanmamıştır ve kontrol edilmelidir.
               </span>
             </div>
           </div>

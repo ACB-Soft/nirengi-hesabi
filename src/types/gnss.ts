@@ -401,6 +401,7 @@ export interface IgsOrbitInfo {
   legacyName: string;
   clkName: string;
   cddisUrl: string;
+  cddisClkUrl?: string;
   cddisFolderUrl: string;
   ignUrl: string;
   ignFolderUrl?: string;

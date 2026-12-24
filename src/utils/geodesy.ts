@@ -128,8 +128,9 @@ export function getIgsProductDetails(dateStr?: string, epochDecimal?: number): I
   const bkgFolderUrl = `https://igs.bkg.bund.de/root_ftp/IGS/products/${week}/`;
   const bkgAcFolderUrl = `https://igs.bkg.bund.de/root_ftp/IGSac/products/${week}/`;
 
-  // CDDIS (NASA) - Primary global archive (requires free NASA Earthdata login)
+  // CDDIS (NASA) - Primary global archive direct file URLs
   const cddisUrl = `https://cddis.nasa.gov/archive/gnss/products/${week}/${productName}`;
+  const cddisClkUrl = `https://cddis.nasa.gov/archive/gnss/products/${week}/${clkName}`;
   const cddisFolderUrl = `https://cddis.nasa.gov/archive/gnss/products/${week}/`;
 
   // Legacy IGN reference kept for type compatibility (igs.ign.fr is frequently unreachable)
@@ -149,6 +150,7 @@ export function getIgsProductDetails(dateStr?: string, epochDecimal?: number): I
     legacyName,
     clkName,
     cddisUrl,
+    cddisClkUrl,
     cddisFolderUrl,
     ignUrl,
     ignFolderUrl,

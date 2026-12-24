@@ -733,45 +733,15 @@ export const BaselinesTab: React.FC<Props> = ({
                     }SP3 + CLK isteğe bağlıdır.`
                   : 'En az bir RINEX navigasyon (.nav/.n/.g) dosyası yüklenmelidir. İsteğe bağlı .SP3 ve .CLK yükleyebilirsiniz.'}
               </p>
-              {igsOrbitInfo && (!loadedSp3File || !loadedClkFile) && (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-600 pt-0.5">
-                  <span className="font-mono text-slate-500" title={igsOrbitInfo.clkName}>
-                    Hafta {igsOrbitInfo.gpsWeek} · Örn. CLK: {igsOrbitInfo.clkName}
-                  </span>
-                  <span className="text-slate-300">|</span>
-                  <a
-                    href={igsOrbitInfo.bkgFolderUrl || `https://igs.bkg.bund.de/root_ftp/IGS/products/${igsOrbitInfo.gpsWeek}/`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-semibold text-sky-700 hover:text-sky-900 underline"
-                    title="BKG (Almanya) IGS Birleşik Arşivi — Şifresiz açık erişim"
-                  >
-                    BKG IGS Arşivi (Şifresiz)
-                  </a>
-                  <a
-                    href={igsOrbitInfo.bkgAcFolderUrl || `https://igs.bkg.bund.de/root_ftp/IGSac/products/${igsOrbitInfo.gpsWeek}/`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-semibold text-indigo-700 hover:text-indigo-900 underline"
-                    title="BKG IGSac (CODE / GFZ / ESA 30s CLK & 5dk SP3) — Şifresiz açık erişim"
-                  >
-                    CODE / GFZ (30s CLK)
-                  </a>
-                  <a
-                    href={igsOrbitInfo.cddisFolderUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-slate-500 hover:text-slate-800 underline"
-                    title="NASA CDDIS Arşivi (Ücretsiz Earthdata hesabı gerektirir)"
-                  >
-                    NASA CDDIS
-                  </a>
+              {igsOrbitInfo && !loadedClkFile && (
+                <div className="text-[10px] text-slate-500 font-mono truncate" title={igsOrbitInfo.clkName}>
+                  Klasör: Hafta {igsOrbitInfo.gpsWeek} · Örn: {igsOrbitInfo.clkName}
                 </div>
               )}
             </div>
 
             <div className="flex items-center gap-2 flex-wrap shrink-0">
-              {/* SP3 Upload / Remove + BKG Open Archive */}
+              {/* SP3 Upload / Remove + Direct NASA CDDIS Download */}
               <div className="inline-flex items-center gap-1">
                 {loadedSp3File && onSp3Removed ? (
                   <button
@@ -800,18 +770,18 @@ export const BaselinesTab: React.FC<Props> = ({
                 ) : null}
                 {igsOrbitInfo && (
                   <a
-                    href={igsOrbitInfo.bkgFolderUrl || `https://igs.bkg.bund.de/root_ftp/IGS/products/${igsOrbitInfo.gpsWeek}/`}
+                    href={igsOrbitInfo.cddisUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="p-1.5 text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg transition inline-flex items-center gap-1"
-                    title={`BKG (Almanya) açık arşivini aç (Hafta ${igsOrbitInfo.gpsWeek}) — Aranan SP3: ${igsOrbitInfo.productName}`}
+                    title={`NASA EarthData (CDDIS) ${igsOrbitInfo.productName} indir`}
                   >
                     <Download className="w-3.5 h-3.5 text-amber-700" />
                   </a>
                 )}
               </div>
 
-              {/* CLK Upload / Remove + BKG Open Archive Link */}
+              {/* CLK Upload / Remove + Direct NASA CDDIS Download */}
               <div className="inline-flex items-center gap-1">
                 {loadedClkFile && onClkRemoved ? (
                   <button
@@ -840,11 +810,11 @@ export const BaselinesTab: React.FC<Props> = ({
                 ) : null}
                 {igsOrbitInfo && (
                   <a
-                    href={igsOrbitInfo.bkgFolderUrl || `https://igs.bkg.bund.de/root_ftp/IGS/products/${igsOrbitInfo.gpsWeek}/`}
+                    href={igsOrbitInfo.cddisClkUrl || `https://cddis.nasa.gov/archive/gnss/products/${igsOrbitInfo.gpsWeek}/${igsOrbitInfo.clkName}`}
                     target="_blank"
                     rel="noreferrer"
                     className="p-1.5 text-[11px] font-bold bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 rounded-lg transition inline-flex items-center gap-1"
-                    title={`BKG (Almanya) açık arşivini aç (Hafta ${igsOrbitInfo.gpsWeek}) — Aranan CLK: ${igsOrbitInfo.clkName}`}
+                    title={`NASA EarthData (CDDIS) ${igsOrbitInfo.clkName} indir`}
                   >
                     <Download className="w-3.5 h-3.5 text-sky-700" />
                   </a>
