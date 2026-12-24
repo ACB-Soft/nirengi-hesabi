@@ -127,6 +127,7 @@ import {
   AlertTriangle,
   Info,
   X,
+  Lock,
 } from 'lucide-react';
 
 type TabKey =
@@ -143,13 +144,29 @@ const WORKFLOW_STEPS: { id: TabKey; title: string; subtitle: string }[] = [
   { id: 'baselines', title: 'Baz Çözümleri', subtitle: 'Statik çift fark bağıl baz çözümleri ve kovaryanslar' },
   { id: 'loops', title: 'Döngü Kapanmaları', subtitle: 'Bağımsız üçgen kapanışları ve bağıl tolerans kontrolü' },
   { id: 'free_adjustment', title: 'Serbest Dengeleme', subtitle: '3D Gauss-Markov serbest ağ dengelemesi ve Baarda kaba hata denetimi' },
-  { id: 'report', title: 'Raporlama & Dışa Aktar', subtitle: 'Dengeleme hesap raporu, DXF, KML, GeoJSON ve Excel' },
+  { id: 'report', title: 'Raporlama & Dışa Aktar', subtitle: 'Dengeleme hesap raporu (PDF ve HTML)' },
 ];
 
 export default function App() {
   const initialSession = useMemo(() => getActiveSession(), []);
 
+  const initialHasProject = useMemo(() => {
+    if (!initialSession) return false;
+    return (
+      Object.keys(initialSession.stations || {}).length > 0 ||
+      (initialSession.baselines || []).length > 0 ||
+      (initialSession.navFiles || []).length > 0 ||
+      !!initialSession.loadedSp3File ||
+      !!initialSession.loadedClkFile ||
+      !!initialSession.adjustmentResult
+    );
+  }, [initialSession]);
+
+  const [hasActiveProject, setHasActiveProject] = useState<boolean>(initialHasProject);
+  const [isLeaveProjectModalOpen, setIsLeaveProjectModalOpen] = useState<boolean>(false);
+
   const [activeTab, setActiveTab] = useState<TabKey>(() => {
+    if (!initialHasProject) return 'home';
     if (initialSession?.activeTab && WORKFLOW_STEPS.some((s) => s.id === initialSession.activeTab)) {
       return initialSession.activeTab as TabKey;
     }
@@ -162,7 +179,7 @@ export default function App() {
   // Saved Projects & Persistence
   const [savedProjects, setSavedProjects] = useState<SavedProject[]>(() => getSavedProjects());
   const [currentProjectId, setCurrentProjectId] = useState<string>(
-    () => initialSession?.projectId || ('project-' + Date.now())
+    () => (initialHasProject && initialSession?.projectId) || ('project-' + Date.now())
   );
 
   // Job Configurations
@@ -775,6 +792,7 @@ export default function App() {
       .catch(() => {});
     setIonoParams(undefined);
     clearActiveSession();
+    setHasActiveProject(true);
     setActiveTab('stations');
     showToast(`"${trimmedName}" projesi başlatıldı. İlk RINEX dosyasını yükleyebilirsiniz.`);
   };
@@ -924,22 +942,32 @@ export default function App() {
   // Startup effect: automatically rehydrate binary assets (.SP3, .g/.n nav, .atx) from storage
   useEffect(() => {
     const session = getActiveSession();
+    const hasSessionContent =
+      !!session &&
+      (Object.keys(session.stations || {}).length > 0 ||
+        (session.baselines || []).length > 0 ||
+        (session.navFiles || []).length > 0 ||
+        !!session.loadedSp3File ||
+        !!session.loadedClkFile ||
+        !!session.adjustmentResult);
+    if (!hasSessionContent || !session) return;
+
     const projToRehydrate: SavedProject = {
-      id: session?.projectId || currentProjectId,
-      name: session?.config?.projectName || config.projectName,
-      updatedAt: session?.savedAt || new Date().toISOString(),
-      stationCount: Object.keys(session?.stations || stations).length,
-      baselineCount: (session?.baselines || baselines).length,
+      id: session.projectId || currentProjectId,
+      name: session.config?.projectName || config.projectName,
+      updatedAt: session.savedAt || new Date().toISOString(),
+      stationCount: Object.keys(session.stations || stations).length,
+      baselineCount: (session.baselines || baselines).length,
       data: {
-        config: session?.config || config,
-        stations: session?.stations || stations,
-        baselines: session?.baselines || baselines,
-        loopClosures: session?.loopClosures || loopClosures,
-        adjustmentResult: session?.adjustmentResult || adjustmentResult,
-        navFiles: session?.navFiles || navFileRefs,
-        loadedSp3File: session?.loadedSp3File || loadedSp3File,
-        loadedClkFile: session?.loadedClkFile || loadedClkFile,
-        uploadedAtxFiles: session?.uploadedAtxFiles || uploadedAtxFiles,
+        config: session.config || config,
+        stations: session.stations || stations,
+        baselines: session.baselines || baselines,
+        loopClosures: session.loopClosures || loopClosures,
+        adjustmentResult: session.adjustmentResult || adjustmentResult,
+        navFiles: session.navFiles || navFileRefs,
+        loadedSp3File: session.loadedSp3File || loadedSp3File,
+        loadedClkFile: session.loadedClkFile || loadedClkFile,
+        uploadedAtxFiles: session.uploadedAtxFiles || uploadedAtxFiles,
       },
     };
     void rehydrateAssetsFromOpfs(projToRehydrate);
@@ -947,6 +975,7 @@ export default function App() {
 
   // Work-in-progress auto-save effect: preserves active session across browser close/reload
   useEffect(() => {
+    if (!hasActiveProject) return;
     const hasData =
       Object.keys(stations).length > 0 ||
       navFileRefs.length > 0 ||
@@ -976,6 +1005,7 @@ export default function App() {
 
     return () => clearTimeout(timer);
   }, [
+    hasActiveProject,
     currentProjectId,
     activeTab,
     config,
@@ -988,6 +1018,15 @@ export default function App() {
     loadedClkFile,
     uploadedAtxFiles,
   ]);
+
+  useEffect(() => {
+    if (!isLeaveProjectModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsLeaveProjectModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isLeaveProjectModalOpen]);
 
   const handleOpenProject = (project: SavedProject, skipOpfsAssetHydration = false) => {
     setCurrentProjectId(project.id);
@@ -1040,6 +1079,7 @@ export default function App() {
         void rehydrateAssetsFromOpfs(project);
       }
     }
+    setHasActiveProject(true);
     if (project.data?.adjustmentResult || project.data?.unconstrainedResult) {
       setActiveTab('free_adjustment');
     } else {
@@ -1120,9 +1160,68 @@ export default function App() {
     }
   };
 
+  const resetProjectWorkspace = () => {
+    const keptSurveyor = loadSavedSurveyor() || configRef.current.surveyor || DEFAULT_CONFIG.surveyor;
+    const resetConfig: JobConfig = {
+      ...DEFAULT_CONFIG,
+      angleUnit: 'Gon',
+      surveyor: keptSurveyor,
+      crsManuallySelected: false,
+      tmAutoDetected: false,
+    };
+    configRef.current = resetConfig;
+    clearActiveSession();
+    setHasActiveProject(false);
+    setCurrentProjectId('project-' + Date.now());
+    setConfig(resetConfig);
+    setStations({});
+    setBaselines([]);
+    setLoopClosures([]);
+    setAdjustmentResult(null);
+    setBaselineFailures([]);
+    setEphemerisMap({});
+    setLoadedNavFiles([]);
+    setNavFileRefs([]);
+    setSp3Orbit(null);
+    setLoadedSp3File(null);
+    setLoadedClkFile(null);
+    setIonoParams(undefined);
+  };
+
+  const navigateToTab = (target: TabKey) => {
+    if (target === activeTab) return;
+    if (target !== 'home' && !hasActiveProject) {
+      showToast('Devam etmek için önce yeni bir proje oluşturun veya proje kütüphanesinden bir proje seçin.');
+      return;
+    }
+    if (target === 'home' && activeTab !== 'home' && hasActiveProject) {
+      setIsLeaveProjectModalOpen(true);
+      return;
+    }
+    setActiveTab(target);
+  };
+
+  const handleSaveAndGoHome = () => {
+    const savedName = handleSaveCurrentProject(true);
+    resetProjectWorkspace();
+    setIsLeaveProjectModalOpen(false);
+    setActiveTab('home');
+    showToast(`"${savedName}" kaydedildi ve anasayfaya dönüldü.`);
+  };
+
+  const handleDiscardAndGoHome = () => {
+    resetProjectWorkspace();
+    setIsLeaveProjectModalOpen(false);
+    setActiveTab('home');
+    showToast('Proje kaydedilmeden kapatıldı ve oturum verileri temizlendi.');
+  };
+
   const handleDeleteProject = (id: string) => {
     deleteProjectFromStorage(id);
     setSavedProjects(getSavedProjects());
+    if (hasActiveProject && currentProjectId === id) {
+      resetProjectWorkspace();
+    }
     showToast('Proje silindi.');
   };
 
@@ -1135,7 +1234,7 @@ export default function App() {
     showToast('Proje ismi güncellendi.');
   };
 
-  const handleSaveCurrentProject = () => {
+  const handleSaveCurrentProject = (silent = false): string => {
     const stCount = Object.keys(stations).length;
     const bsCount = baselines.length;
     const project: SavedProject = {
@@ -1162,7 +1261,10 @@ export default function App() {
     };
     saveProjectToStorage(project);
     setSavedProjects(getSavedProjects());
-    showToast(`"${project.name}" projesi kaydedildi.`);
+    if (!silent) {
+      showToast(`"${project.name}" projesi kaydedildi.`);
+    }
+    return project.name;
   };
 
   const stationCount = Object.keys(stations).length;
@@ -1179,20 +1281,16 @@ export default function App() {
                 src="./icon.svg"
                 alt="Nirengi Hesabı Logo"
                 className="w-11 h-11 sm:w-12 sm:h-12 object-contain shrink-0 drop-shadow-md hover:scale-105 transition-transform cursor-pointer"
-                onClick={() => setActiveTab('home')}
+                onClick={() => navigateToTab('home')}
               />
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <h1
                     className="text-base sm:text-lg font-bold tracking-tight text-white cursor-pointer hover:text-sky-300 transition-colors"
-                    onClick={() => setActiveTab('home')}
+                    onClick={() => navigateToTab('home')}
                   >
                     Nirengi Hesabı
                   </h1>
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 uppercase tracking-wide">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-                    <span>Beta / Geliştirme Sürümü</span>
-                  </span>
                 </div>
                 <p className="text-xs text-slate-400 hidden sm:block">
                   GNSS Nirengi Dengeleme Uygulaması
@@ -1203,9 +1301,20 @@ export default function App() {
             {/* Header Right Actions */}
             <div className="flex items-center gap-2">
               <button
-                onClick={handleSaveCurrentProject}
-                className="px-3 py-1.5 bg-sky-700/80 hover:bg-sky-600 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 border border-sky-500/30 transition cursor-pointer shadow-xs active:scale-95"
-                title="Mevcut Projeyi Kaydet"
+                onClick={() => {
+                  if (!hasActiveProject) {
+                    showToast('Kaydetmek için önce bir proje oluşturun veya proje açın.');
+                    return;
+                  }
+                  handleSaveCurrentProject();
+                }}
+                disabled={!hasActiveProject}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition shadow-xs ${
+                  hasActiveProject
+                    ? 'bg-sky-700/80 hover:bg-sky-600 text-white border-sky-500/30 cursor-pointer active:scale-95'
+                    : 'bg-slate-800 text-slate-500 border-slate-700 cursor-not-allowed opacity-70'
+                }`}
+                title={hasActiveProject ? 'Mevcut Projeyi Kaydet' : 'Önce bir proje oluşturun veya açın'}
               >
                 <Save className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Projeyi Kaydet</span>
@@ -1241,7 +1350,7 @@ export default function App() {
         {/* Navigation Tabs */}
         <div className="flex border-b border-slate-200 mb-6 space-x-1 sm:space-x-2 no-print overflow-x-auto custom-scrollbar">
           <button
-            onClick={() => setActiveTab('home')}
+            onClick={() => navigateToTab('home')}
             className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-2 whitespace-nowrap transition cursor-pointer ${
               activeTab === 'home'
                 ? 'border-sky-600 text-sky-600'
@@ -1253,79 +1362,116 @@ export default function App() {
           </button>
 
           <button
-            onClick={() => setActiveTab('stations')}
-            className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-2 whitespace-nowrap transition cursor-pointer ${
-              activeTab === 'stations'
-                ? 'border-sky-600 text-sky-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+            onClick={() => navigateToTab('stations')}
+            aria-disabled={!hasActiveProject}
+            title={!hasActiveProject ? 'Önce yeni proje oluşturun veya kütüphaneden proje seçin' : undefined}
+            className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-2 whitespace-nowrap transition ${
+              !hasActiveProject
+                ? 'border-transparent text-slate-400 opacity-60 cursor-not-allowed'
+                : activeTab === 'stations'
+                ? 'border-sky-600 text-sky-600 cursor-pointer'
+                : 'border-transparent text-slate-500 hover:text-slate-800 cursor-pointer'
             }`}
           >
-            <Radio className="w-4 h-4 text-sky-600" />
+            <Radio className={`w-4 h-4 ${hasActiveProject ? 'text-sky-600' : 'text-slate-400'}`} />
             <span>İstasyonlar &amp; RINEX</span>
-            <span className="bg-sky-100 text-sky-700 px-2 py-0.5 rounded-full text-[10px] font-bold">
-              {stationCount}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('baselines')}
-            className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-2 whitespace-nowrap transition cursor-pointer ${
-              activeTab === 'baselines'
-                ? 'border-emerald-600 text-emerald-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <Share2 className="w-4 h-4 text-emerald-600" />
-            <span>Baz Çözümleri</span>
-            <span className="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
-              {activeBaselineCount}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('loops')}
-            className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-2 whitespace-nowrap transition cursor-pointer ${
-              activeTab === 'loops'
-                ? 'border-amber-600 text-amber-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <RotateCcw className="w-4 h-4 text-amber-600" />
-            <span>Döngü Kapanmaları</span>
-            <span className="bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
-              {loopClosures.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('free_adjustment')}
-            className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-2 whitespace-nowrap transition cursor-pointer ${
-              activeTab === 'free_adjustment'
-                ? 'border-purple-600 text-purple-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <Sliders className="w-4 h-4 text-purple-600" />
-            <span>Serbest Dengeleme</span>
-            {adjustmentResult && (
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  adjustmentResult.chiSquareTest.passed ? 'bg-emerald-500' : 'bg-rose-500'
-                }`}
-              />
+            {hasActiveProject ? (
+              <span className="bg-sky-100 text-sky-700 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                {stationCount}
+              </span>
+            ) : (
+              <Lock className="w-3 h-3 text-slate-400" />
             )}
           </button>
 
           <button
-            onClick={() => setActiveTab('report')}
-            className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-2 whitespace-nowrap transition cursor-pointer ${
-              activeTab === 'report'
-                ? 'border-rose-600 text-rose-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+            onClick={() => navigateToTab('baselines')}
+            aria-disabled={!hasActiveProject}
+            title={!hasActiveProject ? 'Önce yeni proje oluşturun veya kütüphaneden proje seçin' : undefined}
+            className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-2 whitespace-nowrap transition ${
+              !hasActiveProject
+                ? 'border-transparent text-slate-400 opacity-60 cursor-not-allowed'
+                : activeTab === 'baselines'
+                ? 'border-emerald-600 text-emerald-600 cursor-pointer'
+                : 'border-transparent text-slate-500 hover:text-slate-800 cursor-pointer'
             }`}
           >
-            <FileText className="w-4 h-4 text-rose-600" />
+            <Share2 className={`w-4 h-4 ${hasActiveProject ? 'text-emerald-600' : 'text-slate-400'}`} />
+            <span>Baz Çözümleri</span>
+            {hasActiveProject ? (
+              <span className="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                {activeBaselineCount}
+              </span>
+            ) : (
+              <Lock className="w-3 h-3 text-slate-400" />
+            )}
+          </button>
+
+          <button
+            onClick={() => navigateToTab('loops')}
+            aria-disabled={!hasActiveProject}
+            title={!hasActiveProject ? 'Önce yeni proje oluşturun veya kütüphaneden proje seçin' : undefined}
+            className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-2 whitespace-nowrap transition ${
+              !hasActiveProject
+                ? 'border-transparent text-slate-400 opacity-60 cursor-not-allowed'
+                : activeTab === 'loops'
+                ? 'border-amber-600 text-amber-600 cursor-pointer'
+                : 'border-transparent text-slate-500 hover:text-slate-800 cursor-pointer'
+            }`}
+          >
+            <RotateCcw className={`w-4 h-4 ${hasActiveProject ? 'text-amber-600' : 'text-slate-400'}`} />
+            <span>Döngü Kapanmaları</span>
+            {hasActiveProject ? (
+              <span className="bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                {loopClosures.length}
+              </span>
+            ) : (
+              <Lock className="w-3 h-3 text-slate-400" />
+            )}
+          </button>
+
+          <button
+            onClick={() => navigateToTab('free_adjustment')}
+            aria-disabled={!hasActiveProject}
+            title={!hasActiveProject ? 'Önce yeni proje oluşturun veya kütüphaneden proje seçin' : undefined}
+            className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-2 whitespace-nowrap transition ${
+              !hasActiveProject
+                ? 'border-transparent text-slate-400 opacity-60 cursor-not-allowed'
+                : activeTab === 'free_adjustment'
+                ? 'border-purple-600 text-purple-600 cursor-pointer'
+                : 'border-transparent text-slate-500 hover:text-slate-800 cursor-pointer'
+            }`}
+          >
+            <Sliders className={`w-4 h-4 ${hasActiveProject ? 'text-purple-600' : 'text-slate-400'}`} />
+            <span>Serbest Dengeleme</span>
+            {hasActiveProject ? (
+              adjustmentResult && (
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    adjustmentResult.chiSquareTest.passed ? 'bg-emerald-500' : 'bg-rose-500'
+                  }`}
+                />
+              )
+            ) : (
+              <Lock className="w-3 h-3 text-slate-400" />
+            )}
+          </button>
+
+          <button
+            onClick={() => navigateToTab('report')}
+            aria-disabled={!hasActiveProject}
+            title={!hasActiveProject ? 'Önce yeni proje oluşturun veya kütüphaneden proje seçin' : undefined}
+            className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-2 whitespace-nowrap transition ${
+              !hasActiveProject
+                ? 'border-transparent text-slate-400 opacity-60 cursor-not-allowed'
+                : activeTab === 'report'
+                ? 'border-rose-600 text-rose-600 cursor-pointer'
+                : 'border-transparent text-slate-500 hover:text-slate-800 cursor-pointer'
+            }`}
+          >
+            <FileText className={`w-4 h-4 ${hasActiveProject ? 'text-rose-600' : 'text-slate-400'}`} />
             <span>Dengeleme Raporu</span>
+            {!hasActiveProject && <Lock className="w-3 h-3 text-slate-400" />}
           </button>
         </div>
 
@@ -1337,7 +1483,7 @@ export default function App() {
             onRestoreArchive={handleRestoreArchive}
             onOpenProject={handleOpenProject}
             savedProjects={savedProjects}
-            currentProjectId={currentProjectId}
+            currentProjectId={hasActiveProject ? currentProjectId : undefined}
             activeArchiveMeta={{
               navFiles: navFileRefs,
               loadedSp3File,
@@ -1345,7 +1491,7 @@ export default function App() {
             }}
             onDeleteProject={handleDeleteProject}
             onRenameProject={handleRenameProject}
-            onNavigateTab={(tab) => setActiveTab(tab as TabKey)}
+            onNavigateTab={(tab) => navigateToTab(tab as TabKey)}
             onShowToast={showToast}
             onOpenAbout={() => setIsAboutModalOpen(true)}
             config={config}
@@ -1378,7 +1524,7 @@ export default function App() {
             onAddStation={handleAddStation}
             onDeleteStation={handleDeleteStation}
             onClearAllStations={handleClearAllStations}
-            onNavigateTab={(tab) => setActiveTab(tab as TabKey)}
+            onNavigateTab={(tab) => navigateToTab(tab as TabKey)}
             ephemerisMap={ephemerisMap}
             loadedNavFiles={loadedNavFiles}
             sp3Orbit={sp3Orbit}
@@ -1422,7 +1568,7 @@ export default function App() {
             onClkLoaded={handleClkLoaded}
             onClkRemoved={handleClkRemoved}
             onUploadAtxFile={handleGlobalAtxUpload}
-            onNavigateTab={(tab) => setActiveTab(tab as TabKey)}
+            onNavigateTab={(tab) => navigateToTab(tab as TabKey)}
             isWorkerProcessing={isWorkerProcessing}
             workerProgress={workerProgress}
           />
@@ -1473,7 +1619,7 @@ export default function App() {
                 {prevStep ? (
                   <button
                     type="button"
-                    onClick={() => setActiveTab(prevStep.id)}
+                    onClick={() => navigateToTab(prevStep.id)}
                     className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg shadow-2xs transition cursor-pointer active:scale-95"
                   >
                     <ChevronLeft className="w-4 h-4 text-slate-600" />
@@ -1495,7 +1641,7 @@ export default function App() {
                 {nextStep ? (
                   <button
                     type="button"
-                    onClick={() => setActiveTab(nextStep.id)}
+                    onClick={() => navigateToTab(nextStep.id)}
                     className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-bold text-white bg-sky-600 hover:bg-sky-700 rounded-lg shadow-sm hover:shadow transition cursor-pointer active:scale-95"
                   >
                     <span>Sonraki: {nextStep.title}</span>
@@ -1569,6 +1715,73 @@ export default function App() {
                 className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
               >
                 Kapat
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Leave Project / Return to Home Confirmation Modal */}
+      {isLeaveProjectModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4 no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="leave-project-modal-title"
+        >
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden">
+            <div className="p-5 bg-amber-50 border-b border-amber-200 flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3 id="leave-project-modal-title" className="text-sm font-bold text-slate-900">
+                  Projeden Anasayfaya Dön
+                </h3>
+                <p className="text-xs text-amber-900 mt-0.5 truncate">
+                  {config.projectName || 'Aktif Proje'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsLeaveProjectModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-amber-100 text-slate-500 hover:text-slate-800 cursor-pointer"
+                aria-label="Kapat"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-2.5 text-xs text-slate-700 leading-relaxed">
+              <p>
+                Anasayfaya geçmeden önce mevcut proje değişiklikleri kaydedilsin mi?
+              </p>
+              <p className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 font-medium">
+                Kaydetmeden çıkarsanız bu oturumdaki yüklenen istasyon, baz vektörü ve dengeleme verileri silinecektir.
+              </p>
+            </div>
+
+            <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsLeaveProjectModalOpen(false)}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                onClick={handleDiscardAndGoHome}
+                className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Kaydetmeden Çık
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveAndGoHome}
+                className="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Kaydet ve Çık
               </button>
             </div>
           </div>

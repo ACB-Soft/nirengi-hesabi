@@ -211,18 +211,27 @@ const STANDALONE_REPORT_CSS = `
     .lg\\:grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
   @media print {
-    @page { size: A4 landscape; margin: 10mm; }
-    html, body { background: #ffffff; }
+    @page { size: A4 landscape; margin: 8mm; }
+    html, body { background: #ffffff; font-size: 9pt; }
     .report-shell { max-width: none; margin: 0; padding: 0; }
     .print\\:shadow-none { box-shadow: none; }
     .print\\:border-none { border: none; }
     .print\\:p-0 { padding: 0; }
     .print\\:bg-transparent { background: transparent; }
-    .overflow-x-auto { overflow: visible; }
-    table { font-size: 9.5px; page-break-inside: auto; }
+    .print-avoid-break { break-inside: avoid; page-break-inside: avoid; }
+    .report-print-root.space-y-6 > * + * { margin-top: 10px; }
+    .report-print-root .overflow-x-auto { overflow: visible; border-radius: 6px; }
+    .report-print-root h3 { break-after: avoid; page-break-after: avoid; font-size: 8.5pt; }
+    .report-print-root .p-4 { padding: 8px 10px; }
+    .report-print-root svg { max-height: 215px; width: 100%; }
+    table { width: 100%; border-collapse: collapse; font-size: 7pt; line-height: 1.2; page-break-inside: auto; }
     thead { display: table-header-group; }
-    tr { page-break-inside: avoid; }
-    th, td { padding: 4px 5px; }
+    thead tr { white-space: normal; }
+    tr { page-break-inside: avoid; break-inside: avoid; }
+    th, td { padding: 3px 3.5px; border: 0.5pt solid #cbd5e1; vertical-align: middle; }
+    th { font-size: 6.4pt; line-height: 1.15; white-space: normal; background-color: #f1f5f9; }
+    td { white-space: nowrap; }
+    td.wrap-cell { white-space: normal; }
   }
 `;
 
@@ -338,7 +347,7 @@ export const ReportExportTab: React.FC<Props> = ({
       {/* Official Formatted Geodetic Report Sheet (Print & Screen View) */}
       <div
         ref={reportSheetRef}
-        className="bg-white rounded-2xl shadow-md border border-slate-200 p-8 sm:p-10 space-y-6 text-slate-800 print:shadow-none print:border-none print:p-0"
+        className="report-print-root bg-white rounded-2xl shadow-md border border-slate-200 p-8 sm:p-10 space-y-6 text-slate-800 print:shadow-none print:border-none print:p-0"
       >
         {/* Report Header */}
         <div className="text-center border-b-2 border-slate-900 pb-4 space-y-1">
@@ -351,7 +360,7 @@ export const ReportExportTab: React.FC<Props> = ({
         </div>
 
         {/* Project Meta Table */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 text-xs border border-slate-200 rounded-xl p-4 bg-slate-50 print:bg-transparent">
+        <div className="print-avoid-break grid grid-cols-2 sm:grid-cols-5 gap-4 text-xs border border-slate-200 rounded-xl p-4 bg-slate-50 print:bg-transparent">
           <div>
             <span className="text-slate-500 block text-[10px] font-semibold">Proje Adı:</span>
             <strong className="text-slate-900 text-sm">{config.projectName}</strong>
@@ -644,7 +653,7 @@ export const ReportExportTab: React.FC<Props> = ({
           const showDistLabels = adjustmentResult.baselines.length <= 12;
 
           return (
-            <div className="border border-slate-200 rounded-xl p-4 space-y-2.5 bg-white">
+            <div className="print-avoid-break border border-slate-200 rounded-xl p-4 space-y-2.5 bg-white">
               <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-100 pb-2">
                 <span className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
                   <Share2 className="w-4 h-4 text-emerald-700" />
@@ -686,11 +695,15 @@ export const ReportExportTab: React.FC<Props> = ({
                         {showDistLabels && (
                           <text
                             x={mx}
-                            y={my - 4}
+                            y={my - 3}
                             textAnchor="middle"
-                            fontSize="9"
+                            fontSize="8.5"
                             fontFamily="monospace"
-                            fill="#475569"
+                            fill="#334155"
+                            paintOrder="stroke"
+                            stroke="#ffffff"
+                            strokeWidth="3.5"
+                            strokeLinejoin="round"
                           >
                             {(b.length / 1000).toFixed(1)} km
                           </text>
@@ -731,6 +744,10 @@ export const ReportExportTab: React.FC<Props> = ({
                           fontWeight="bold"
                           fontFamily="monospace"
                           fill="#0f172a"
+                          paintOrder="stroke"
+                          stroke="#ffffff"
+                          strokeWidth="3.5"
+                          strokeLinejoin="round"
                         >
                           {s.name}
                         </text>
@@ -757,7 +774,7 @@ export const ReportExportTab: React.FC<Props> = ({
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
             <table className="w-full text-left text-[11px] border-collapse font-mono">
               <thead>
-                <tr className="bg-slate-100 text-slate-800 font-sans font-bold border-b border-slate-200 whitespace-nowrap">
+                <tr className="bg-slate-100 text-slate-800 font-sans font-bold border-b border-slate-200 whitespace-nowrap print:whitespace-normal">
                   <th className="p-2">Nokta ID</th>
                   <th className="p-2 text-right">TM Sağa Y (m)</th>
                   <th className="p-2 text-right">TM Yukarı X (m)</th>
@@ -867,7 +884,7 @@ export const ReportExportTab: React.FC<Props> = ({
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
             <table className="w-full text-left text-[11px] border-collapse font-mono">
               <thead>
-                <tr className="bg-slate-100 text-slate-800 font-sans font-bold border-b border-slate-200 whitespace-nowrap">
+                <tr className="bg-slate-100 text-slate-800 font-sans font-bold border-b border-slate-200 whitespace-nowrap print:whitespace-normal">
                   <th className="p-2">Baz ID</th>
                   <th className="p-2">Güzergah</th>
                   <th className="p-2 text-right">Uzunluk (m)</th>
@@ -926,7 +943,7 @@ export const ReportExportTab: React.FC<Props> = ({
 
         {/* Table 2b: Excluded Outlier Baselines */}
         {adjustmentResult.excludedBaselines && adjustmentResult.excludedBaselines.length > 0 && (
-          <div className="space-y-2">
+          <div className="print-avoid-break space-y-2">
             <h3 className="text-xs font-bold text-amber-900 uppercase tracking-wide flex items-center gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
               <span>Ağ Dengelemesinden Otomatik Dışlanan Kaba Hatalı Bazlar ({adjustmentResult.excludedBaselines.length} Adet)</span>
@@ -947,7 +964,7 @@ export const ReportExportTab: React.FC<Props> = ({
                       <td className="p-2 font-sans font-bold text-rose-700">{ex.baselineId}</td>
                       <td className="p-2 font-sans text-slate-800">{ex.fromId} &rarr; {ex.toId}</td>
                       <td className="p-2 text-right">{(ex.length ?? 0).toFixed(3)}</td>
-                      <td className="p-2 font-sans text-rose-800 text-[11px] font-semibold">{ex.reason}</td>
+                      <td className="p-2 wrap-cell font-sans text-rose-800 text-[11px] font-semibold">{ex.reason}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1001,15 +1018,9 @@ export const ReportExportTab: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Certification & Signature Box */}
-        <div className="pt-8 border-t-2 border-slate-900 space-y-6">
-          <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-700 leading-relaxed font-sans">
-            <strong>Jeodezik Hesap ve Doğruluk Beyanı:</strong> Yukarıda detayları verilen GNSS post-processing ve 
-            3D ağ dengelemesi hesapları; bilimsel 3D Gauss-Markov en küçük kareler yöntemi ve jeodezik standartlara uygun olarak 
-            çözülmüş ve doğrulanmıştır.
-          </div>
-
-          <div className="flex justify-center pt-4 text-center text-xs font-sans">
+        {/* Signature Box */}
+        <div className="print-avoid-break pt-6 border-t-2 border-slate-900">
+          <div className="flex justify-center pt-2 text-center text-xs font-sans">
             <div>
               <div className="font-bold text-slate-900 text-sm">Hesaplayan Mühendis</div>
               <div className="text-slate-600 mt-0.5">{config.surveyor}</div>

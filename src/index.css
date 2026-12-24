@@ -2,7 +2,8 @@
 
 @media print {
   @page {
-    margin: 12mm;
+    size: A4 landscape;
+    margin: 8mm;
   }
   .no-print {
     display: none !important;
@@ -13,7 +14,7 @@
   body {
     background: white !important;
     color: #0f172a !important;
-    font-size: 10pt !important;
+    font-size: 9pt !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
@@ -30,6 +31,70 @@
     page-break-inside: avoid;
     page-break-after: auto;
     break-inside: avoid;
+  }
+  .print-avoid-break {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  .report-print-root {
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+  }
+  .report-print-root.space-y-6 > * + * {
+    margin-top: 10px !important;
+  }
+  .report-print-root .overflow-x-auto {
+    overflow: visible !important;
+    border-radius: 6px !important;
+  }
+  .report-print-root h3 {
+    break-after: avoid !important;
+    page-break-after: avoid !important;
+    font-size: 8.5pt !important;
+  }
+  .report-print-root .p-4 {
+    padding: 8px 10px !important;
+  }
+  .report-print-root svg {
+    max-height: 215px !important;
+    width: 100% !important;
+  }
+  .report-print-root table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 7pt !important;
+    line-height: 1.2 !important;
+    table-layout: auto !important;
+  }
+  .report-print-root thead {
+    display: table-header-group;
+  }
+  .report-print-root thead tr {
+    white-space: normal !important;
+  }
+  .report-print-root th,
+  .report-print-root td {
+    padding: 3px 3.5px !important;
+    border: 0.5pt solid #cbd5e1 !important;
+    vertical-align: middle !important;
+  }
+  .report-print-root th {
+    font-size: 6.4pt !important;
+    line-height: 1.15 !important;
+    white-space: normal !important;
+    background-color: #f1f5f9 !important;
+    color: #0f172a !important;
+  }
+  .report-print-root td {
+    white-space: nowrap !important;
+  }
+  .report-print-root td.wrap-cell {
+    white-space: normal !important;
+  }
+  .report-print-root td span {
+    white-space: nowrap !important;
   }
   .loop-print-table {
     width: 100% !important;
