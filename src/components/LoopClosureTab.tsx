@@ -39,15 +39,8 @@ interface Props {
 
 type StatusFilter = 'ALL' | 'ACCEPTED' | 'EXCEEDED';
 
-function formatUtcNow(): string {
-  const d = new Date();
-  const dd = String(d.getUTCDate()).padStart(2, '0');
-  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const yyyy = d.getUTCFullYear();
-  const hh = String(d.getUTCHours()).padStart(2, '0');
-  const min = String(d.getUTCMinutes()).padStart(2, '0');
-  const ss = String(d.getUTCSeconds()).padStart(2, '0');
-  return `${dd}.${mm}.${yyyy} ${hh}:${min}:${ss} (GMT+00:00)`;
+function formatTolMeters(v: number): string {
+  return Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? v.toFixed(2) : v.toFixed(3);
 }
 
 export const LoopClosureTab: React.FC<Props> = ({
@@ -61,24 +54,44 @@ export const LoopClosureTab: React.FC<Props> = ({
   const [selectedLoopId, setSelectedLoopId] = useState<string>(loopClosures[0]?.id || '');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
 
-  // Enrich legacy saved projects that do not yet store ENU closure fields or leg timestamps
+  const horzTolBaseM =
+    config && Number.isFinite(config.horizontalTolerance) && config.horizontalTolerance > 0
+      ? config.horizontalTolerance
+      : LOOP_HORZ_TOL_BASE_M;
+  const vertTolBaseM =
+    config && Number.isFinite(config.verticalTolerance) && config.verticalTolerance > 0
+      ? config.verticalTolerance
+      : LOOP_VERT_TOL_BASE_M;
+  const tolPpm = LOOP_TOL_PPM;
+
+  // Always apply current tolerance settings and enrich legacy loops lacking ENU/leg data
   const enrichedLoops = useMemo(() => {
     return loopClosures.map((loop) => {
       if (
         loop.dHzM !== undefined &&
         loop.dUM !== undefined &&
-        loop.horzTolM !== undefined &&
-        loop.vertTolM !== undefined &&
         loop.dHzPpm !== undefined &&
         loop.dUPpm !== undefined &&
         loop.legs &&
         loop.legs.length > 0
       ) {
-        return loop;
+        const lengthM = loop.totalLengthM;
+        const horzTolM = horzTolBaseM + tolPpm * 1e-6 * lengthM;
+        const vertTolM = vertTolBaseM + tolPpm * 1e-6 * lengthM;
+        const horzAccepted = loop.dHzM <= horzTolM;
+        const vertAccepted = loop.dUM <= vertTolM;
+        return {
+          ...loop,
+          horzTolM,
+          vertTolM,
+          horzAccepted,
+          vertAccepted,
+          isAccepted: horzAccepted && vertAccepted,
+        };
       }
-      return enrichLoopClosureEnu(loop, stations, baselines);
+      return enrichLoopClosureEnu(loop, stations, baselines, horzTolBaseM, vertTolBaseM, tolPpm);
     });
-  }, [loopClosures, stations, baselines]);
+  }, [loopClosures, stations, baselines, horzTolBaseM, vertTolBaseM, tolPpm]);
 
   const selectedLoop =
     enrichedLoops.find((l) => l.id === selectedLoopId) || enrichedLoops[0] || null;
@@ -106,7 +119,7 @@ export const LoopClosureTab: React.FC<Props> = ({
     window.print();
   };
 
-  const tolFormulaText = `Yatay: ${LOOP_HORZ_TOL_BASE_M.toFixed(2)} m + ${LOOP_TOL_PPM} ppm · Düşey: ${LOOP_VERT_TOL_BASE_M.toFixed(2)} m + ${LOOP_TOL_PPM} ppm`;
+  const tolFormulaText = `Yatay: ${formatTolMeters(horzTolBaseM)} m + ${tolPpm} ppm · Düşey: ${formatTolMeters(vertTolBaseM)} m + ${tolPpm} ppm`;
   const passRatePct = totalLoops > 0 ? ((passedLoops / totalLoops) * 100).toFixed(0) : '0';
 
   return (
@@ -116,14 +129,13 @@ export const LoopClosureTab: React.FC<Props> = ({
         <div className="flex items-start justify-between gap-4">
           <div>
             <h1 className="text-lg font-bold text-slate-900">Üçgen Kapanmaları Raporu</h1>
-            <p className="text-[11px] text-slate-700 mt-0.5">
+            <div className="text-lg font-bold text-slate-900 leading-tight mt-0.5">
               {config?.projectName || 'GNSS Ağ Projesi'}
               {config?.institution ? ` · ${config.institution}` : ''}
-            </p>
+            </div>
           </div>
           <div className="text-right text-[10px] text-slate-700 font-mono leading-relaxed">
             <div>Zaman Dilimi: GMT+00:00 (UTC / GPS)</div>
-            <div>Yazdırma: {formatUtcNow()}</div>
           </div>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-1 mt-2.5 pt-2 border-t border-slate-300 text-[10px] text-slate-800">
@@ -158,6 +170,11 @@ export const LoopClosureTab: React.FC<Props> = ({
             <h2 className="text-base font-bold text-slate-900">
               Üçgen Kapanmaları Raporu
             </h2>
+            {config?.projectName && (
+              <div className="text-base font-bold text-slate-900 leading-tight mt-0.5">
+                {config.projectName}
+              </div>
+            )}
             <p className="text-xs text-slate-500 mt-1">
               {tolFormulaText} · Zaman Dilimi: GMT+00:00 (UTC / GPS)
             </p>
@@ -396,13 +413,6 @@ export const LoopClosureTab: React.FC<Props> = ({
               )}
             </tbody>
           </table>
-        </div>
-
-        {/* Print-Only Footnote */}
-        <div className="hidden print-only mt-3 pt-2 border-t border-slate-300 text-[9px] text-slate-600">
-          Not: Tüm baz başlangıç zamanları GMT+00:00 (UTC / GPS) standardındadır. Tolerans sınırları
-          yatayda {LOOP_HORZ_TOL_BASE_M.toFixed(2)} m + {LOOP_TOL_PPM} ppm × Uzunluk, düşeyde{' '}
-          {LOOP_VERT_TOL_BASE_M.toFixed(2)} m + {LOOP_TOL_PPM} ppm × Uzunluk formülüyle hesaplanmıştır.
         </div>
       </div>
 

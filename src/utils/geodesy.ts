@@ -1061,7 +1061,10 @@ export const LOOP_TOL_PPM = 5.0;
 export function enrichLoopClosureEnu(
   loop: LoopClosure,
   stations: Record<string, Station>,
-  baselines: BaselineVector[]
+  baselines: BaselineVector[],
+  horzTolBaseM: number = LOOP_HORZ_TOL_BASE_M,
+  vertTolBaseM: number = LOOP_VERT_TOL_BASE_M,
+  tolPpm: number = LOOP_TOL_PPM
 ): LoopClosure {
   // Compute reference geodetic latitude/longitude at loop centroid
   let latSum = 0;
@@ -1108,8 +1111,11 @@ export function enrichLoopClosureEnu(
   const dUM = Math.abs(signedDUM);
 
   const lengthM = loop.totalLengthM;
-  const horzTolM = LOOP_HORZ_TOL_BASE_M + LOOP_TOL_PPM * 1e-6 * lengthM;
-  const vertTolM = LOOP_VERT_TOL_BASE_M + LOOP_TOL_PPM * 1e-6 * lengthM;
+  const effHorzBase = Number.isFinite(horzTolBaseM) && horzTolBaseM > 0 ? horzTolBaseM : LOOP_HORZ_TOL_BASE_M;
+  const effVertBase = Number.isFinite(vertTolBaseM) && vertTolBaseM > 0 ? vertTolBaseM : LOOP_VERT_TOL_BASE_M;
+  const effPpm = Number.isFinite(tolPpm) && tolPpm >= 0 ? tolPpm : LOOP_TOL_PPM;
+  const horzTolM = effHorzBase + effPpm * 1e-6 * lengthM;
+  const vertTolM = effVertBase + effPpm * 1e-6 * lengthM;
   const dHzPpm = lengthM > 0 ? (dHzM / lengthM) * 1e6 : 0;
   const dUPpm = lengthM > 0 ? (dUM / lengthM) * 1e6 : 0;
   const horzAccepted = dHzM <= horzTolM;
@@ -1156,7 +1162,10 @@ export function calculateLoopClosures(
   stations: Record<string, Station>,
   baselines: BaselineVector[],
   toleranceBaseMm: number = 10.0,
-  tolerancePpm: number = 1.0
+  tolerancePpm: number = 1.0,
+  horzTolBaseM: number = LOOP_HORZ_TOL_BASE_M,
+  vertTolBaseM: number = LOOP_VERT_TOL_BASE_M,
+  enuTolPpm: number = LOOP_TOL_PPM
 ): LoopClosure[] {
   let cycles = findTriangularLoops(stations, baselines);
   if (cycles.length === 0) {
@@ -1233,7 +1242,9 @@ export function calculateLoopClosures(
       isAccepted: totalMisclosure <= toleranceMm,
     };
 
-    results.push(enrichLoopClosureEnu(baseLoop, stations, activeBaselines));
+    results.push(
+      enrichLoopClosureEnu(baseLoop, stations, activeBaselines, horzTolBaseM, vertTolBaseM, enuTolPpm)
+    );
     loopIndex++;
   }
 

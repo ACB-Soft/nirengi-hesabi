@@ -281,7 +281,9 @@ export default function App() {
       stations,
       baselines,
       config.loopToleranceBaseMm,
-      config.loopTolerancePpm
+      config.loopTolerancePpm,
+      config.horizontalTolerance,
+      config.verticalTolerance
     );
     setLoopClosures(loops);
     showToast(`Topoloji analiz edildi: ${loops.length} bağımsız döngü tespit edildi.`);
@@ -349,7 +351,9 @@ export default function App() {
       stations,
       updated,
       config.loopToleranceBaseMm,
-      config.loopTolerancePpm
+      config.loopTolerancePpm,
+      config.horizontalTolerance,
+      config.verticalTolerance
     );
     setLoopClosures(loops);
 
@@ -485,7 +489,9 @@ export default function App() {
         stations,
         solved,
         config.loopToleranceBaseMm,
-        config.loopTolerancePpm
+        config.loopTolerancePpm,
+        config.horizontalTolerance,
+        config.verticalTolerance
       );
       setLoopClosures(loops);
       const fixCount = solved.filter((b) => b.solutionType === 'FIX').length;
@@ -764,9 +770,11 @@ export default function App() {
     const trimmedName = projectName.trim() || 'Yeni GNSS Nirengi Projesi';
     const nextConfig: JobConfig = {
       ...DEFAULT_CONFIG,
+      ...configRef.current,
+      angleUnit: 'Gon',
       projectName: trimmedName,
       surveyor: keptSurveyor,
-      crsManuallySelected: false,
+      crsManuallySelected: configRef.current.crsManuallySelected ?? false,
       tmAutoDetected: false,
     };
     configRef.current = nextConfig;
@@ -1031,13 +1039,21 @@ export default function App() {
   const handleOpenProject = (project: SavedProject, skipOpfsAssetHydration = false) => {
     setCurrentProjectId(project.id);
     if (project.data) {
-      if (project.data.config) {
-        setConfig({
-          ...DEFAULT_CONFIG,
-          ...project.data.config,
-          projectName: project.name || project.data.config.projectName || 'GNSS Projesi',
-        });
-      }
+      const savedSurveyor = loadSavedSurveyor();
+      const projSurveyor = (project.data.config?.surveyor || '').trim();
+      const resolvedSurveyor =
+        projSurveyor && projSurveyor !== DEFAULT_CONFIG.surveyor
+          ? projSurveyor
+          : savedSurveyor || projSurveyor || DEFAULT_CONFIG.surveyor;
+      const mergedConfig: JobConfig = {
+        ...DEFAULT_CONFIG,
+        ...(project.data.config || {}),
+        angleUnit: 'Gon',
+        surveyor: resolvedSurveyor,
+        projectName: project.name || project.data.config?.projectName || 'GNSS Projesi',
+      };
+      configRef.current = mergedConfig;
+      setConfig(mergedConfig);
       if (project.data.stations) setStations(project.data.stations);
       if (project.data.baselines) setBaselines(project.data.baselines);
       if (project.data.loopClosures) setLoopClosures(project.data.loopClosures);
@@ -1060,7 +1076,7 @@ export default function App() {
             ? 'free_adjustment'
             : 'stations',
         savedAt: new Date().toISOString(),
-        config: project.data?.config || DEFAULT_CONFIG,
+        config: mergedConfig,
         stations: project.data?.stations || {},
         baselines: project.data?.baselines || [],
         loopClosures: project.data?.loopClosures || [],
