@@ -1,23 +1,15 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
- * 5. Faz: 3D Dengeleme Hesap Raporu, CAD & CBS Dışa Aktarım (DXF, KML, GeoJSON, Excel)
+ *
+ * 5. Faz: Dengeleme Hesap Raporu (PDF ve HTML Çıktısı)
  * GNSS Ağ Dengelemesi ve Doğruluk Raporu
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { JobConfig, AdjustmentResult, LoopClosure, Station, IgsSp3File } from '../types/gnss';
 import { ProjectNavFileRef } from '../utils/projectStorage';
-import { exportAdjustmentToExcel, calculateAntennaPhaseCenterHeight } from '../utils/geodesy';
-import {
-  exportNetworkToDxf,
-  exportNetworkToKml,
-  exportNetworkToGeoJson,
-  exportNetworkToNetcadNcn,
-  exportNetworkToCsv,
-  exportNetworkToNetcadBaz,
-} from '../utils/cadCbsExport';
+import { calculateAntennaPhaseCenterHeight } from '../utils/geodesy';
 import {
   FileText,
   Download,
@@ -25,16 +17,9 @@ import {
   CheckCircle2,
   AlertTriangle,
   Award,
-  FileSpreadsheet,
-  Layers,
-  Globe,
-  FileCode,
   Share2,
   Sliders,
-  Archive,
-  Loader2,
 } from 'lucide-react';
-import { exportSecureProjectZipArchive, triggerBlobDownload } from '../utils/projectArchiveManager';
 
 interface Props {
   config: JobConfig;
@@ -46,253 +31,250 @@ interface Props {
   uploadedAtxFiles?: string[];
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const STANDALONE_REPORT_CSS = `
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #f8fafc;
+    color: #1e293b;
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .report-shell {
+    max-width: 1200px;
+    margin: 20px auto;
+    padding: 0 16px;
+  }
+  .report-meta-strip {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    color: #475569;
+    margin-bottom: 10px;
+    padding: 0 4px;
+  }
+  .font-sans { font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
+  .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; }
+  .tabular-nums { font-variant-numeric: tabular-nums; }
+  .bg-white { background-color: #ffffff; }
+  .bg-slate-50 { background-color: #f8fafc; }
+  .bg-slate-50\\/50 { background-color: rgba(248, 250, 252, 0.7); }
+  .bg-slate-50\\/40 { background-color: rgba(248, 250, 252, 0.6); }
+  .bg-slate-100 { background-color: #f1f5f9; }
+  .bg-emerald-50\\/70 { background-color: rgba(236, 253, 245, 0.75); }
+  .bg-emerald-50\\/40 { background-color: rgba(236, 253, 245, 0.45); }
+  .bg-emerald-100 { background-color: #d1fae5; }
+  .bg-emerald-600 { background-color: #059669; }
+  .bg-sky-50\\/70 { background-color: rgba(240, 249, 255, 0.75); }
+  .bg-sky-50\\/30 { background-color: rgba(240, 249, 255, 0.4); }
+  .bg-amber-50\\/20 { background-color: rgba(255, 251, 235, 0.35); }
+  .bg-amber-100 { background-color: #fef3c7; }
+  .bg-amber-100\\/60 { background-color: rgba(254, 243, 199, 0.65); }
+  .bg-rose-50 { background-color: #fff1f2; }
+  .bg-rose-100 { background-color: #ffe4e6; }
+  .text-slate-400 { color: #94a3b8; }
+  .text-slate-500 { color: #64748b; }
+  .text-slate-600 { color: #475569; }
+  .text-slate-700 { color: #334155; }
+  .text-slate-800 { color: #1e293b; }
+  .text-slate-900 { color: #0f172a; }
+  .text-emerald-700 { color: #047857; }
+  .text-emerald-800 { color: #065f46; }
+  .text-emerald-950 { color: #022c22; }
+  .text-sky-700 { color: #0369a1; }
+  .text-sky-800 { color: #075985; }
+  .text-sky-900 { color: #0c4a6e; }
+  .text-sky-950 { color: #082f49; }
+  .text-indigo-700 { color: #4338ca; }
+  .text-indigo-800 { color: #3730a3; }
+  .text-indigo-900 { color: #312e81; }
+  .text-amber-600 { color: #d97706; }
+  .text-amber-700 { color: #b45309; }
+  .text-amber-800 { color: #92400e; }
+  .text-amber-900 { color: #78350f; }
+  .text-amber-950 { color: #451a03; }
+  .text-rose-700 { color: #be123c; }
+  .text-rose-800 { color: #9f1239; }
+  .text-center { text-align: center; }
+  .text-left { text-align: left; }
+  .text-right { text-align: right; }
+  .text-\\[10px\\] { font-size: 10px; }
+  .text-\\[11px\\] { font-size: 11px; }
+  .text-xs { font-size: 12px; }
+  .text-sm { font-size: 13px; }
+  .text-xl { font-size: 20px; }
+  .font-medium { font-weight: 500; }
+  .font-semibold { font-weight: 600; }
+  .font-bold { font-weight: 700; }
+  .font-black { font-weight: 800; }
+  .uppercase { text-transform: uppercase; }
+  .tracking-tight { letter-spacing: -0.02em; }
+  .tracking-wide { letter-spacing: 0.025em; }
+  .tracking-wider { letter-spacing: 0.05em; }
+  .leading-relaxed { line-height: 1.6; }
+  .whitespace-nowrap { white-space: nowrap; }
+  .block { display: block; }
+  .inline-block { display: inline-block; }
+  .flex { display: flex; }
+  .flex-wrap { flex-wrap: wrap; }
+  .items-center { align-items: center; }
+  .justify-between { justify-content: space-between; }
+  .justify-center { justify-content: center; }
+  .grid { display: grid; }
+  .grid-cols-1 { grid-template-columns: repeat(1, minmax(0, 1fr)); }
+  .grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gap-1 { gap: 4px; }
+  .gap-1\\.5 { gap: 6px; }
+  .gap-2 { gap: 8px; }
+  .gap-2\\.5 { gap: 10px; }
+  .gap-3 { gap: 12px; }
+  .gap-4 { gap: 16px; }
+  .space-y-1 > * + * { margin-top: 4px; }
+  .space-y-2 > * + * { margin-top: 8px; }
+  .space-y-2\\.5 > * + * { margin-top: 10px; }
+  .space-y-3 > * + * { margin-top: 12px; }
+  .space-y-6 > * + * { margin-top: 22px; }
+  .mt-0\\.5 { margin-top: 2px; }
+  .mt-1 { margin-top: 4px; }
+  .mt-2 { margin-top: 8px; }
+  .mx-auto { margin-left: auto; margin-right: auto; }
+  .p-2 { padding: 7px 8px; }
+  .p-2\\.5 { padding: 10px; }
+  .p-3\\.5 { padding: 14px; }
+  .p-4 { padding: 16px; }
+  .p-8 { padding: 28px; }
+  .px-1\\.5 { padding-left: 6px; padding-right: 6px; }
+  .py-0\\.5 { padding-top: 2px; padding-bottom: 2px; }
+  .pb-2 { padding-bottom: 8px; }
+  .pb-4 { padding-bottom: 16px; }
+  .pt-4 { padding-top: 16px; }
+  .pt-8 { padding-top: 28px; }
+  .w-full { width: 100%; }
+  .w-3 { width: 12px; }
+  .w-3\\.5 { width: 14px; }
+  .w-4 { width: 16px; }
+  .w-52 { width: 208px; }
+  .h-0\\.5 { height: 2px; }
+  .h-3\\.5 { height: 14px; }
+  .h-4 { height: 16px; }
+  .h-16 { height: 64px; }
+  .max-h-\\[260px\\] { max-height: 260px; }
+  .border { border: 1px solid #e2e8f0; }
+  .border-t { border-top: 1px solid #e2e8f0; }
+  .border-t-2 { border-top: 2px solid #0f172a; }
+  .border-b { border-bottom: 1px solid #e2e8f0; }
+  .border-b-2 { border-bottom: 2px solid #0f172a; }
+  .border-dashed { border-style: dashed; }
+  .border-slate-100 { border-color: #f1f5f9; }
+  .border-slate-200 { border-color: #e2e8f0; }
+  .border-slate-400 { border-color: #94a3b8; }
+  .border-slate-900 { border-color: #0f172a; }
+  .border-amber-200 { border-color: #fde68a; }
+  .border-amber-600 { border-color: #d97706; }
+  .rounded { border-radius: 4px; }
+  .rounded-lg { border-radius: 8px; }
+  .rounded-xl { border-radius: 12px; }
+  .rounded-2xl { border-radius: 16px; }
+  .shadow-md { box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06); }
+  .overflow-x-auto { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
+  thead th { background-color: #f1f5f9; font-weight: 700; }
+  tbody tr:last-child td { border-bottom: none; }
+  .divide-y > tr + tr > td { border-top: 1px solid #e2e8f0; }
+  .divide-amber-100 > tr + tr > td { border-top: 1px solid #fef3c7; }
+  h1, h3 { margin: 0; }
+  svg { max-width: 100%; height: auto; }
+  svg.lucide { flex-shrink: 0; }
+  @media (min-width: 640px) {
+    .sm\\:p-10 { padding: 36px; }
+    .sm\\:text-2xl { font-size: 24px; }
+    .sm\\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .sm\\:grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .sm\\:grid-cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  }
+  @media (min-width: 1024px) {
+    .lg\\:grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  @media print {
+    @page { size: A4 landscape; margin: 10mm; }
+    html, body { background: #ffffff; }
+    .report-shell { max-width: none; margin: 0; padding: 0; }
+    .print\\:shadow-none { box-shadow: none; }
+    .print\\:border-none { border: none; }
+    .print\\:p-0 { padding: 0; }
+    .print\\:bg-transparent { background: transparent; }
+    .overflow-x-auto { overflow: visible; }
+    table { font-size: 9.5px; page-break-inside: auto; }
+    thead { display: table-header-group; }
+    tr { page-break-inside: avoid; }
+    th, td { padding: 4px 5px; }
+  }
+`;
+
 export const ReportExportTab: React.FC<Props> = ({
   config,
   adjustmentResult,
   loopClosures,
-  stations,
-  navFiles = [],
-  loadedSp3File = null,
-  uploadedAtxFiles = [],
 }) => {
-  const [dxfScale, setDxfScale] = useState<number>(1000);
+  const reportSheetRef = useRef<HTMLDivElement>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
-  const [isExportingZip, setIsExportingZip] = useState(false);
-  const [zipProgressText, setZipProgressText] = useState<string>('');
 
   const showNotification = (msg: string) => {
     setExportNotice(msg);
     setTimeout(() => setExportNotice(null), 3000);
   };
 
-  const handleExportExcel = () => {
-    if (!adjustmentResult) return;
-    exportAdjustmentToExcel(config, adjustmentResult, loopClosures);
-    showNotification('Dengeleme Hesap Karnesi Excel (.xlsx) olarak indirildi.');
-  };
+  const handleExportHtml = () => {
+    if (!adjustmentResult || !reportSheetRef.current) return;
+    const projectTitle = config.projectName || 'GNSS_Dengeleme_Raporu';
+    const safeName = projectTitle.replace(/[^a-zA-Z0-9_\u00C0-\u017F-]/g, '_');
+    const exportedAtUtc = `${new Date().toLocaleDateString('tr-TR', { timeZone: 'UTC' })} ${new Date().toLocaleTimeString('tr-TR', { timeZone: 'UTC', hour: '2-digit', minute: '2-digit' })} (GMT+00:00)`;
+    const sheetHtml = reportSheetRef.current.outerHTML;
 
-  const handleExportDxf = () => {
-    exportNetworkToDxf(config, stations, adjustmentResult?.baselines || [], adjustmentResult, dxfScale);
-    showNotification(`AutoCAD / Netcad DXF dosyası başarıyla indirildi (Elips Büyütmesi: ${dxfScale}x).`);
-  };
+    const fullHtml = `<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(projectTitle)} — Dengeleme Hesap Raporu</title>
+  <style>${STANDALONE_REPORT_CSS}</style>
+</head>
+<body>
+  <div class="report-shell">
+    <div class="report-meta-strip">
+      <span>Dengeleme Hesap Raporu · Açı Birimi: Gon (Grad)</span>
+      <span>Oluşturma: ${escapeHtml(exportedAtUtc)}</span>
+    </div>
+    ${sheetHtml}
+  </div>
+</body>
+</html>`;
 
-  const handleExportNetcadNcn = () => {
-    exportNetworkToNetcadNcn(config, stations, adjustmentResult);
-    showNotification('Netcad Nokta Dosyası (.ncn) başarıyla indirildi.');
-  };
-
-  const handleExportCsv = () => {
-    exportNetworkToCsv(config, stations, adjustmentResult);
-    showNotification('Dengelenmiş Nokta Koordinatları CSV formatında indirildi.');
-  };
-
-  const handleExportNetcadBaz = () => {
-    exportNetworkToNetcadBaz(config, adjustmentResult?.baselines || [], adjustmentResult);
-    showNotification('Netcad / Jeodezik Baz Vektörleri (.baz) başarıyla indirildi.');
-  };
-
-  const handleExportKml = () => {
-    exportNetworkToKml(config, stations, adjustmentResult?.baselines || [], adjustmentResult);
-    showNotification('Google Earth 3D KML dosyası başarıyla indirildi.');
-  };
-
-  const handleExportGeoJson = () => {
-    exportNetworkToGeoJson(config, stations, adjustmentResult?.baselines || [], adjustmentResult);
-    showNotification('QGIS / WebGIS GeoJSON dosyası başarıyla indirildi.');
-  };
-
-  const handleExportZipArchive = async () => {
-    setIsExportingZip(true);
-    setZipProgressText('Arşiv paketleme başlatılıyor...');
-
-    try {
-      const currentProject = {
-        id: 'project-' + Date.now(),
-        name: config.projectName || 'GNSS_Nirengi_Projesi',
-        updatedAt: new Date().toLocaleDateString('tr-TR') + ' ' + new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
-        calculatedAt: adjustmentResult?.adjustedAt || new Date().toLocaleString('tr-TR'),
-        stationCount: Object.keys(stations).length,
-        baselineCount: (adjustmentResult?.baselines || []).length,
-        pointCount: Object.keys(stations).length,
-        sigma0: adjustmentResult?.sigma0Aposteriori,
-        isAccepted: adjustmentResult?.chiSquareTest?.passed,
-        data: {
-          config,
-          stations,
-          baselines: adjustmentResult?.baselines || [],
-          loopClosures,
-          adjustmentResult,
-          navFiles,
-          loadedSp3File,
-          uploadedAtxFiles,
-        },
-      };
-
-      const blob = await exportSecureProjectZipArchive(currentProject, (prog) => {
-        setZipProgressText(`%${prog.percent}`);
-      });
-
-      const safeName = (config.projectName || 'GNSS_Projesi').replace(/[^a-zA-Z0-9_\u00C0-\u017F-]/g, '_');
-      triggerBlobDownload(blob, `${safeName}_GNSS_Arsivi.zip`);
-      showNotification('Tam Proje Arşivi (.zip: Rover/Base RINEX + SP3 + ATX + Rapor) HMAC korumalı olarak indirildi.');
-    } catch (err: any) {
-      console.error('ZIP export error:', err);
-      showNotification(`Arşiv oluşturma hatası: ${err?.message || err}`);
-    } finally {
-      setIsExportingZip(false);
-      setZipProgressText('');
-    }
-  };
-
-  const handleExportTxt = () => {
-    if (!adjustmentResult) return;
-    const isPlaneHeight =
-      adjustmentResult.adjustmentModel === 'PLANE_PLUS_HEIGHT' &&
-      !!adjustmentResult.planeStats &&
-      !!adjustmentResult.heightStats;
-    const totalUnk = adjustmentResult.totalUnknowns;
-    const datumDefect = adjustmentResult.datumDefect ?? 3;
-    const indepUnk = adjustmentResult.independentUnknowns ?? Math.max(0, totalUnk - datumDefect);
-
-    let reportTxt = `================================================================================\n`;
-    reportTxt += `       TUREF / ITRF96 GNSS AĞ DENGELEME VE HESAP RAPORU\n`;
-    reportTxt += `  (Plane + Height · 2D Yatay + 1D Düşey İç Kısıtlı Serbest Ağ Standardı)\n`;
-    reportTxt += `================================================================================\n\n`;
-
-    reportTxt += `PROJE BİLGİLERİ:\n`;
-    reportTxt += `Proje Adı           : ${config.projectName}\n`;
-    reportTxt += `Mühendis / Firma    : ${config.surveyor}\n`;
-    reportTxt += `Koordinat Sistemi   : ${config.crsSystem} (DOM: ${config.dom} Derece)\n`;
-    reportTxt += `Zaman Dilimi        : GMT+00:00 (UTC / GPS)\n`;
-    reportTxt += `Referans Elipsoidi  : ${config.ellipsoid} (a=6378137.0 m, 1/f=298.257222101)\n`;
-    reportTxt += `Dengeleme Modu      : ${
-      isPlaneHeight
-        ? 'Plane + Height (2D Yatay + 1D Düşey), Tüm İstasyonlarda Eşit İz Minimizasyonu'
-        : 'İç Kısıtlı Serbest Ağ Dengelemesi (N+)'
-    }\n`;
-    reportTxt += `Hesaplama Tarihi    : ${new Date().toLocaleString('tr-TR', { timeZone: 'UTC' })} (GMT+00:00)\n\n`;
-
-    if (adjustmentResult.processingStandards) {
-      const ps = adjustmentResult.processingStandards;
-      reportTxt += `HESAPLAMA STANDARTLARI VE MODELLER:\n`;
-      reportTxt += `Yazılım / Motor     : ${ps.software || 'RTKLIB-EX 2.5.1 (WebAssembly)'}\n`;
-      reportTxt += `Yörünge Kaynağı     : ${ps.orbitSource}\n`;
-      reportTxt += `Frekans / Atmosfer  : ${ps.tropoModel}\n`;
-      reportTxt += `Katı Yer Gelgiti    : ${ps.solidEarthTide ? 'Aktif' : 'Kapalı'}\n`;
-      reportTxt += `Anten Kalibrasyonu  : ${ps.antexSource}\n`;
-      reportTxt += `Yükseklik Maskesi   : ${ps.elevationMaskDeg} Derece | Min. Oturum: ${ps.minSessionMin} dk\n`;
-      reportTxt += `Açı Birimi          : Gon (Grad)\n`;
-      reportTxt += `Kalite Toleransları : Yatay a ≤ ${((config.horizontalTolerance ?? 0.03) * 1000).toFixed(1)} mm | Düşey σ_H ≤ ${((config.verticalTolerance ?? 0.05) * 1000).toFixed(1)} mm\n`;
-      reportTxt += `Kaba Hata Kontrolü  : ${(config.autoExcludeOutliers ?? true) ? `Otomatik Dışlama Açık (|w| > ${(config.wCrit ?? 3.29).toFixed(2)}, maks. ${config.maxOutlierIterations ?? 5} iterasyon)` : `Otomatik Dışlama Kapalı (|w| ≤ ${(config.wCrit ?? 3.29).toFixed(2)})`}\n`;
-      reportTxt += `Gözlem Epoku        : ${adjustmentResult.observationEpoch ? adjustmentResult.observationEpoch.toFixed(4) : '—'}\n\n`;
-    }
-
-    reportTxt += `DENGELEME İSTATİSTİKLERİ:\n`;
-    reportTxt += `Toplam Ölçü Sayısı (3*m)        : ${adjustmentResult.totalObservations}\n`;
-    reportTxt += `Toplam Bilinmeyen (3*n)         : ${totalUnk}\n`;
-    reportTxt += `Datum Defekti (Yatay+Düşey)     : ${datumDefect} (2 Yatay + 1 Düşey)\n`;
-    reportTxt += `Bağımsız Parametre              : ${indepUnk}\n`;
-    reportTxt += `Serbestlik Derecesi (DOF)       : ${adjustmentResult.dof}${
-      isPlaneHeight
-        ? ` (Yatay: ${adjustmentResult.planeStats!.dof}, Düşey: ${adjustmentResult.heightStats!.dof})`
-        : ''
-    }\n`;
-    if (isPlaneHeight) {
-      const p = adjustmentResult.planeStats!;
-      const h = adjustmentResult.heightStats!;
-      reportTxt += `Plane UWE (2D Yatay)            : ${p.uwe.toFixed(4)} (%95 Sınır: ${p.uweLowerBound.toFixed(4)} - ${p.uweUpperBound.toFixed(4)})\n`;
-      reportTxt += `Height UWE (1D Düşey)           : ${h.uwe.toFixed(4)} (%95 Sınır: ${h.uweLowerBound.toFixed(4)} - ${h.uweUpperBound.toFixed(4)})\n`;
-    }
-    reportTxt += `Genel Birim Ölçü Hatası (sigma0): ${adjustmentResult.sigma0Aposteriori.toFixed(4)}\n`;
-    reportTxt += `Kalıntı Kareler Toplamı [vPv]   : ${adjustmentResult.vPv.toFixed(6)}${
-      isPlaneHeight
-        ? ` (Yatay: ${adjustmentResult.planeStats!.vPv.toFixed(4)}, Düşey: ${adjustmentResult.heightStats!.vPv.toFixed(4)})`
-        : ''
-    }\n`;
-    if (adjustmentResult.matrixDiagnostics) {
-      reportTxt += `Tasarım Matrisi A Boyutu        : ${adjustmentResult.matrixDiagnostics.numRowsA} x ${adjustmentResult.matrixDiagnostics.numColsA} (${adjustmentResult.matrixDiagnostics.sparsityPercent.toFixed(1)}% Seyreklik)\n`;
-      if (adjustmentResult.matrixDiagnostics.planeMatrix && adjustmentResult.matrixDiagnostics.heightMatrix) {
-        reportTxt += `Plane / Height Matris Boyutları : A_plane ${adjustmentResult.matrixDiagnostics.planeMatrix.rowsA}x${adjustmentResult.matrixDiagnostics.planeMatrix.colsA}, A_height ${adjustmentResult.matrixDiagnostics.heightMatrix.rowsA}x${adjustmentResult.matrixDiagnostics.heightMatrix.colsA}\n`;
-      }
-      reportTxt += `Normal Matris Kondisyon Sayısı  : ${adjustmentResult.matrixDiagnostics.conditionNumberN.toFixed(2)}\n`;
-      reportTxt += `Ortalama Serbestlik Katkısı (r̄) : ${adjustmentResult.matrixDiagnostics.averageRedundancy.toFixed(3)}\n`;
-    }
-    reportTxt += `Ki-Kare Testi (95% Güven)       : ${adjustmentResult.chiSquareTest.passed ? 'GEÇTİ (Model Uyumlu)' : 'ARALIK DIŞI (UWE İnceleyiniz)'}\n`;
-    reportTxt += `Baarda w-testi Kaba Hatalar     : ${adjustmentResult.outliers.length > 0 ? adjustmentResult.outliers.join(', ') : 'Kaba Hata Tespit Edilmedi'}\n\n`;
-
-    reportTxt += `--------------------------------------------------------------------------------\n`;
-    reportTxt += `DENGELENMİŞ KOORDİNATLAR VE %95 KONUMSAL BELİRSİZLİK (PU):\n`;
-    reportTxt += `Nokta       X(m)         Y(m)         Z(m)       TM-Y(m)      TM-X(m)     H_zemin(m)  H_ARP(m)    H_APC(m)  sE(mm)  sN(mm)  sU(mm)  PU_Y95  PU_D95   a(mm)   b(mm) Az(G)\n`;
-    reportTxt += `--------------------------------------------------------------------------------\n`;
-
-    Object.values(adjustmentResult.stations).forEach((st) => {
-      const isSlant = st.antenna?.heightType === 'slant';
-      const apcCalc = calculateAntennaPhaseCenterHeight(
-        st.antenna?.heightType || 'vertical',
-        st.antenna?.measuredHeight || 0,
-        st.antenna?.radius || 0.09,
-        isSlant ? (st.antenna?.verticalOffset || 0) : 0,
-        st.antenna?.pcoL1?.u ?? 0,
-        st.antenna?.pcoL2?.u ?? 0,
-        'L3'
-      );
-      const groundH = st.groundH ?? st.adjustedH ?? st.h;
-      const arpH = st.arpH ?? Number((groundH + apcCalc.hArp).toFixed(4));
-      const apcH = st.apcH ?? Number((groundH + apcCalc.hApcL3).toFixed(4));
-
-      const name = st.name.padEnd(10);
-      const x = (st.adjustedX ?? st.x).toFixed(4).padStart(12);
-      const y = (st.adjustedY ?? st.y).toFixed(4).padStart(12);
-      const z = (st.adjustedZ ?? st.z).toFixed(4).padStart(12);
-      const py = (st.adjustedProjY ?? st.projY).toFixed(3).padStart(12);
-      const px = (st.adjustedProjX ?? st.projX).toFixed(3).padStart(12);
-      const hz = groundH.toFixed(4).padStart(11);
-      const ha = arpH.toFixed(4).padStart(11);
-      const hp = apcH.toFixed(4).padStart(11);
-      const sx = (st.sigmaEast ?? st.sigmaX ?? 0).toFixed(1).padStart(7);
-      const sy = (st.sigmaNorth ?? st.sigmaY ?? 0).toFixed(1).padStart(7);
-      const sz = (st.sigmaUp ?? st.sigmaZ ?? 0).toFixed(1).padStart(7);
-      const puH = (st.puHorizontal95Mm ?? 0).toFixed(1).padStart(7);
-      const puV = (st.puVertical95Mm ?? 0).toFixed(1).padStart(7);
-      const a = (st.semiMajor ?? 0).toFixed(1).padStart(7);
-      const b = (st.semiMinor ?? 0).toFixed(1).padStart(7);
-      const az = (st.ellipseAzimuth ?? 0).toFixed(1).padStart(6);
-
-      reportTxt += `${name} ${x} ${y} ${z} ${py} ${px} ${hz} ${ha} ${hp} ${sx} ${sy} ${sz} ${puH} ${puV} ${a} ${b} ${az}\n`;
-    });
-
-    reportTxt += `\n--------------------------------------------------------------------------------\n`;
-    reportTxt += `BAZ VEKTÖRLERİ VE DÜZELTME KALINTILARI:\n`;
-    reportTxt += `BazID       Başlangıç->Bitiş     Uzunluk(m)    dX(m)       dY(m)       dZ(m)    Çözüm   vN(mm)   vE(mm)  vHt(mm)  vMek(mm)  wPln   wHgt  wMaks\n`;
-    reportTxt += `--------------------------------------------------------------------------------\n`;
-
-    adjustmentResult.baselines.forEach((b) => {
-      const id = b.id.padEnd(10);
-      const route = `${b.fromId}->${b.toId}`.padEnd(20);
-      const len = b.length.toFixed(2).padStart(12);
-      const dx = b.dX.toFixed(3).padStart(11);
-      const dy = b.dY.toFixed(3).padStart(11);
-      const dz = b.dZ.toFixed(3).padStart(11);
-      const st = b.solutionType.padStart(7);
-      const vn = (b.vN ?? 0).toFixed(1).padStart(8);
-      const ve = (b.vE ?? 0).toFixed(1).padStart(8);
-      const vht = (b.vHt ?? 0).toFixed(1).padStart(8);
-      const vm = (b.spatialV ?? 0).toFixed(1).padStart(9);
-      const wp = (b.wPlane ?? 0).toFixed(2).padStart(6);
-      const wh = (b.wHeight ?? 0).toFixed(2).padStart(6);
-      const wt = (b.wTest ?? 0).toFixed(2).padStart(6);
-
-      reportTxt += `${id} ${route} ${len} ${dx} ${dy} ${dz} ${st} ${vn} ${ve} ${vht} ${vm} ${wp} ${wh} ${wt}\n`;
-    });
-
-    const blob = new Blob([reportTxt], { type: 'text/plain;charset=utf-8' });
+    const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${config.projectName.replace(/\s+/g, '_')}_Dengeleme_Raporu.txt`;
+    link.download = `${safeName}_Dengeleme_Raporu.html`;
+    document.body.appendChild(link);
     link.click();
+    document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    showNotification('Resmi dengeleme metin raporu (.txt) indirildi.');
+    showNotification('Dengeleme hesap raporu HTML (.html) olarak indirildi.');
   };
 
   const handlePrint = () => {
@@ -305,247 +287,48 @@ export const ReportExportTab: React.FC<Props> = ({
         <FileText className="w-12 h-12 text-slate-300 mx-auto" />
         <h3 className="text-base font-bold text-slate-800">Dengeleme Hesabı Henüz Çalıştırılmadı</h3>
         <p className="text-xs text-slate-500 max-w-md mx-auto">
-          Dengeleme hesap raporu ve CAD/CBS dışa aktarımı için &quot;Serbest Dengeleme&quot; sekmesinden çözümü çalıştırınız.
-          Mevcut nokta verilerinizi doğrudan CAD formatlarında indirebilirsiniz.
+          PDF ve HTML dengeleme hesap raporunu oluşturmak için önce &quot;Serbest Dengeleme&quot; sekmesinden çözümü çalıştırınız.
         </p>
-        {Object.keys(stations).length > 0 && (
-          <div className="pt-2 flex items-center justify-center gap-3 flex-wrap">
-            <button
-              onClick={handleExportNetcadNcn}
-              className="px-5 py-2.5 text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl shadow-sm transition cursor-pointer inline-flex items-center gap-2"
-            >
-              <FileCode className="w-4 h-4 text-emerald-300" />
-              <span>Netcad Nokta (.ncn)</span>
-            </button>
-            <button
-              onClick={handleExportDxf}
-              className="px-5 py-2.5 text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-xl shadow-sm transition cursor-pointer inline-flex items-center gap-2"
-            >
-              <Layers className="w-4 h-4 text-sky-400" />
-              <span>Netcad DXF</span>
-            </button>
-          </div>
-        )}
       </div>
     );
   }
 
   return (
     <div className="space-y-6">
-      {/* Top Banner: Header & Export Hub */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 no-print space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      {/* Top Banner: Header & Export Actions (PDF & HTML only) */}
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 no-print space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h2 className="text-lg font-extrabold text-slate-900">
-              Dengeleme Hesap Raporu ve CAD/CBS Dışa Aktarım
+              Dengeleme Hesap Raporu
             </h2>
             <p className="text-xs text-slate-500 mt-1 max-w-2xl leading-relaxed">
-              3D ağ dengelemesi hesap raporu; Netcad (.ncn/.baz/.dxf), Google Earth (.kml), GeoJSON ve Excel çıktıları.
+              Serbest ağ dengelemesi hesap raporu — PDF ve bağımsız HTML çıktısı.
             </p>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
             <button
-              onClick={handleExportZipArchive}
-              disabled={isExportingZip}
-              className="px-4 py-2.5 text-xs font-bold bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl shadow-xs transition cursor-pointer flex items-center gap-2"
-              title="Rover/Base RINEX (.o/.g/.n), IGS .SP3, .ATX Anten Kalibrasyonları ve Dengeleme Raporunu tek bir HMAC-SHA256 korumalı .zip dosyasında arşivler"
+              onClick={handleExportHtml}
+              className="px-4 py-2.5 text-xs font-bold bg-sky-700 hover:bg-sky-800 text-white rounded-xl shadow-sm transition cursor-pointer flex items-center gap-2"
+              title="Çevrimdışı açılabilen tek dosya HTML dengeleme raporu indir"
             >
-              {isExportingZip ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin text-emerald-200" />
-                  <span>{zipProgressText || 'Paketleniyor...'}</span>
-                </>
-              ) : (
-                <>
-                  <Archive className="w-4 h-4 text-emerald-300" />
-                  <span>Tam Proje Arşivi (.zip)</span>
-                </>
-              )}
+              <Download className="w-4 h-4 text-sky-200" />
+              <span>HTML İndir</span>
             </button>
             <button
               onClick={handlePrint}
               className="px-4 py-2.5 text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-xl shadow-sm transition cursor-pointer flex items-center gap-2"
             >
               <Printer className="w-4 h-4 text-sky-400" />
-              <span>Yazdır / PDF Kaydet</span>
+              <span>PDF / Yazdır</span>
             </button>
-          </div>
-        </div>
-
-        {/* CAD & CBS Export Hub Grid (5 Cards) */}
-        <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          {/* Card 1: AutoCAD / Netcad DXF */}
-          <div className="p-3.5 bg-slate-50 hover:bg-slate-100/80 rounded-xl border border-slate-200 flex flex-col justify-between transition">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
-                  <Layers className="w-4 h-4 text-sky-600" />
-                  <span>Netcad / DXF</span>
-                </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-sky-100 text-sky-800 font-bold">
-                  Katmanlı
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 leading-tight">
-                Noktalar, kotlar, baz hatları ve %95 güvenli 2D hata elipsleri katmanı.
-              </p>
-              <div className="flex items-center gap-1.5 pt-1">
-                <label className="text-[10px] text-slate-500 font-semibold">Elips:</label>
-                <select
-                  value={dxfScale}
-                  onChange={(e) => setDxfScale(Number(e.target.value))}
-                  className="px-1 py-0.5 text-[10px] font-bold bg-white border border-slate-300 rounded shadow-2xs"
-                >
-                  <option value={500}>500x</option>
-                  <option value={1000}>1000x</option>
-                  <option value={2000}>2000x</option>
-                </select>
-              </div>
-            </div>
-            <button
-              onClick={handleExportDxf}
-              className="mt-3 w-full py-1.5 px-2 text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white rounded-lg shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>DXF İndir</span>
-            </button>
-          </div>
-
-          {/* Card 2: Netcad Nokta (.ncn) & Baz (.baz) */}
-          <div className="p-3.5 bg-slate-50 hover:bg-slate-100/80 rounded-xl border border-slate-200 flex flex-col justify-between transition">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
-                  <FileCode className="w-4 h-4 text-emerald-600" />
-                  <span>Netcad .ncn / .baz</span>
-                </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-bold">
-                  Netcad 5-8
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 leading-tight">
-                Netcad doğrudan nokta kütüğü (.ncn) ve jeodezik baz vektörleri (.baz).
-              </p>
-            </div>
-            <div className="mt-3 grid grid-cols-2 gap-1.5">
-              <button
-                onClick={handleExportNetcadNcn}
-                className="py-1.5 px-1.5 text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg shadow-xs transition flex items-center justify-center gap-1 cursor-pointer"
-                title="Netcad nokta dosyasını (.ncn) indir"
-              >
-                <Download className="w-3 h-3" />
-                <span>.NCN</span>
-              </button>
-              <button
-                onClick={handleExportNetcadBaz}
-                className="py-1.5 px-1.5 text-[11px] font-bold bg-teal-700 hover:bg-teal-800 text-white rounded-lg shadow-xs transition flex items-center justify-center gap-1 cursor-pointer"
-                title="Netcad baz vektör dosyasını (.baz) indir"
-              >
-                <Download className="w-3 h-3" />
-                <span>.BAZ</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Card 3: Google Earth KML */}
-          <div className="p-3.5 bg-slate-50 hover:bg-slate-100/80 rounded-xl border border-slate-200 flex flex-col justify-between transition">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
-                  <Globe className="w-4 h-4 text-emerald-600" />
-                  <span>Google Earth (.kml)</span>
-                </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-bold">
-                  3D Görsel
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 leading-tight">
-                3D istasyon balonları, CORS/Rover simgeleri, baz güzergahları ve hata metrikleri.
-              </p>
-            </div>
-            <button
-              onClick={handleExportKml}
-              className="mt-3 w-full py-1.5 px-2 text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>KML İndir</span>
-            </button>
-          </div>
-
-          {/* Card 4: QGIS / WebGIS GeoJSON */}
-          <div className="p-3.5 bg-slate-50 hover:bg-slate-100/80 rounded-xl border border-slate-200 flex flex-col justify-between transition">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
-                  <FileCode className="w-4 h-4 text-indigo-600" />
-                  <span>QGIS / CBS (.geojson)</span>
-                </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-800 font-bold">
-                  WGS84 / TM
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 leading-tight">
-                QGIS, ArcGIS veya Web Harita sunucuları için zengin jeodezik öznitelikli vektör katmanı.
-              </p>
-            </div>
-            <button
-              onClick={handleExportGeoJson}
-              className="mt-3 w-full py-1.5 px-2 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>GeoJSON İndir</span>
-            </button>
-          </div>
-
-          {/* Card 5: Excel, CSV & Metin Raporları */}
-          <div className="p-3.5 bg-slate-50 hover:bg-slate-100/80 rounded-xl border border-slate-200 flex flex-col justify-between transition">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
-                  <FileSpreadsheet className="w-4 h-4 text-purple-600" />
-                  <span>Excel &amp; Koordinatlar</span>
-                </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-purple-100 text-purple-800 font-bold">
-                  Dengeleme Çıktısı
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 leading-tight">
-                Çok sayfalı Excel karnesi, CSV koordinatlar ve metin (.txt) raporu.
-              </p>
-            </div>
-            <div className="mt-3 grid grid-cols-3 gap-1">
-              <button
-                onClick={handleExportExcel}
-                className="py-1.5 px-1 text-[11px] font-bold bg-purple-700 hover:bg-purple-800 text-white rounded-lg shadow-xs transition flex items-center justify-center gap-1 cursor-pointer"
-                title="Dengeleme karnesini Excel olarak indir"
-              >
-                <FileSpreadsheet className="w-3 h-3" />
-                <span>Excel</span>
-              </button>
-              <button
-                onClick={handleExportCsv}
-                className="py-1.5 px-1 text-[11px] font-bold bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg shadow-xs transition flex items-center justify-center gap-1 cursor-pointer"
-                title="Dengelenmiş noktaları CSV olarak indir"
-              >
-                <Download className="w-3 h-3" />
-                <span>CSV</span>
-              </button>
-              <button
-                onClick={handleExportTxt}
-                className="py-1.5 px-1 text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-white rounded-lg shadow-xs transition flex items-center justify-center gap-1 cursor-pointer"
-                title="Resmi metin raporunu (.txt) indir"
-              >
-                <FileText className="w-3 h-3" />
-                <span>Metin</span>
-              </button>
-            </div>
           </div>
         </div>
 
         {/* Notification Toast */}
         {exportNotice && (
-          <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-xs flex items-center gap-2 animate-fade-in font-medium">
+          <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-xs flex items-center gap-2 font-medium">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>{exportNotice}</span>
           </div>
@@ -553,7 +336,10 @@ export const ReportExportTab: React.FC<Props> = ({
       </div>
 
       {/* Official Formatted Geodetic Report Sheet (Print & Screen View) */}
-      <div className="bg-white rounded-2xl shadow-md border border-slate-200 p-8 sm:p-10 space-y-6 text-slate-800 print:shadow-none print:border-none print:p-0">
+      <div
+        ref={reportSheetRef}
+        className="bg-white rounded-2xl shadow-md border border-slate-200 p-8 sm:p-10 space-y-6 text-slate-800 print:shadow-none print:border-none print:p-0"
+      >
         {/* Report Header */}
         <div className="text-center border-b-2 border-slate-900 pb-4 space-y-1">
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 uppercase tracking-tight">

@@ -1325,7 +1325,7 @@ export default function App() {
             }`}
           >
             <FileText className="w-4 h-4 text-rose-600" />
-            <span>Rapor &amp; CAD/CBS</span>
+            <span>Dengeleme Raporu</span>
           </button>
         </div>
 
