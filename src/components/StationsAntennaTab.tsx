@@ -1142,16 +1142,21 @@ export const StationsAntennaTab: React.FC<Props> = ({
               )}
               {igsOrbitInfo && (
                 <a
-                  href={`${igsOrbitInfo.ignFolderUrl || `https://igs.ign.fr/pub/igs/products/${igsOrbitInfo.gpsWeek}/`}${igsOrbitInfo.clkName}`}
+                  href={igsOrbitInfo.ignFolderUrl || `https://igs.ign.fr/pub/igs/products/${igsOrbitInfo.gpsWeek}/`}
                   target="_blank"
                   rel="noreferrer"
                   className="py-1.5 px-2 text-[11px] font-bold bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 rounded-lg transition inline-flex items-center gap-1"
-                  title={`IGN açık arşivinden ${igsOrbitInfo.clkName} indir (üyelik gerektirmez)`}
+                  title={`IGN açık klasörünü aç (Hafta ${igsOrbitInfo.gpsWeek}) — Aranan CLK: ${igsOrbitInfo.clkName}`}
                 >
                   <Download className="w-3 h-3 text-sky-700" />
                 </a>
               )}
             </div>
+            {igsOrbitInfo && !loadedClkFile && (
+              <div className="text-[10px] text-slate-500 font-mono truncate" title={igsOrbitInfo.clkName}>
+                Klasör: Hafta {igsOrbitInfo.gpsWeek} · Örn: {igsOrbitInfo.clkName}
+              </div>
+            )}
           </div>
         </div>
       </div>

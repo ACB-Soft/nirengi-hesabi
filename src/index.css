@@ -55,6 +55,31 @@
     font-size: 6.75pt !important;
     line-height: 1.25 !important;
   }
+  .baseline-print-table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 6.8pt !important;
+    background: white !important;
+    color: #0f172a !important;
+  }
+  .baseline-print-table thead {
+    display: table-header-group;
+  }
+  .baseline-print-table th,
+  .baseline-print-table td {
+    border: 1px solid #94a3b8 !important;
+    padding: 3px 4px !important;
+    vertical-align: top !important;
+  }
+  .baseline-print-table th {
+    background-color: #f1f5f9 !important;
+    color: #0f172a !important;
+    font-weight: 700 !important;
+  }
+  .baseline-print-table td .text-\[10px\] {
+    font-size: 6.2pt !important;
+    line-height: 1.2 !important;
+  }
 }
 
 .custom-scrollbar::-webkit-scrollbar {

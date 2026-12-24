@@ -28,6 +28,7 @@ import {
   Upload,
   Orbit,
   Clock,
+  Printer,
 } from 'lucide-react';
 import { BroadcastEphemeris, IonoParameters, Sp3OrbitData, parseFullSp3File, parseIgsClkSummary } from '../utils/rinexNavParser';
 import { getUnconfirmedHeightTypeStations } from '../utils/antennaCatalogManager';
@@ -362,10 +363,84 @@ export const BaselinesTab: React.FC<Props> = ({
   const selSigmaZ = selectedBaseline ? Math.sqrt(selectedBaseline.qzz) * 1000.0 : 0;
   const selSigmaSpatial = Math.sqrt(selSigmaX * selSigmaX + selSigmaY * selSigmaY + selSigmaZ * selSigmaZ);
 
+  const formatUtcNow = () => {
+    const d = new Date();
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const yyyy = d.getUTCFullYear();
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const min = String(d.getUTCMinutes()).padStart(2, '0');
+    const ss = String(d.getUTCSeconds()).padStart(2, '0');
+    return `${dd}.${mm}.${yyyy} ${hh}:${min}:${ss} (GMT+00:00)`;
+  };
+
+  const floatCount = totalCount - fixCount;
+  const floatRatio = totalCount > 0 ? (floatCount / totalCount) * 100 : 0;
+  const excludedCount = baselines.filter((b) => b.excluded).length;
+  const satModeLabel = config?.satelliteSystems === 'GPS Only' ? 'GPS (L1)' : 'GPS + Galileo (L1+L2)';
+  const orbitSummaryLabel = [
+    loadedSp3File ? `SP3: ${loadedSp3File.fileName}` : 'NAV (Yayın Efemerisi)',
+    loadedClkFile ? `CLK: ${loadedClkFile.fileName}` : loadedSp3File ? 'CLK: Yok' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
     <div className="space-y-6 animate-in fade-in">
+      {/* Print-Only Engineering Baseline Report Header */}
+      <div className="hidden print-only border-b-2 border-slate-800 pb-3 mb-3">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h1 className="text-lg font-bold text-slate-900">Baz Vektörü Çözümleri Raporu</h1>
+            <p className="text-[11px] text-slate-700 mt-0.5">
+              {config?.projectName || 'GNSS Ağ Projesi'}
+              {config?.institution ? ` · ${config.institution}` : ''}
+            </p>
+          </div>
+          <div className="text-right text-[10px] text-slate-700 font-mono leading-relaxed">
+            <div>Zaman Dilimi: GMT+00:00 (UTC / GPS)</div>
+            <div>Yazdırma: {formatUtcNow()}</div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-1 mt-2 pt-2 border-t border-slate-300 text-[10px] text-slate-800">
+          <div>
+            <span className="text-slate-500">Hesaplayan: </span>
+            <span className="font-semibold">{config?.surveyor || '—'}</span>
+          </div>
+          <div>
+            <span className="text-slate-500">Çözüm Modu: </span>
+            <span className="font-mono font-semibold">combined (ileri+geri)</span>
+          </div>
+          <div>
+            <span className="text-slate-500">Uydu / Maske: </span>
+            <span className="font-semibold">{satModeLabel} · {elevationMask}°</span>
+          </div>
+          <div>
+            <span className="text-slate-500">Atmosfer Eşiği: </span>
+            <span className="font-mono font-semibold">{zwdThresholdKm} km · Gelgit: {enableSolidEarthTide ? 'Açık' : 'Kapalı'}</span>
+          </div>
+          <div className="col-span-2 sm:col-span-4">
+            <span className="text-slate-500">Yörünge / Saat: </span>
+            <span className="font-mono font-semibold">{orbitSummaryLabel}</span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 mt-2 pt-2 border-t border-slate-200 text-[10px] text-slate-800 font-mono tabular-nums">
+          <span>Toplam Baz: <strong>{totalCount}</strong></span>
+          <span>FIX (Q=1): <strong className="text-emerald-700">{fixCount}</strong> (%{fixRatio.toFixed(1)})</span>
+          <span>FLOAT (Q=2): <strong className="text-amber-700">{floatCount}</strong> (%{floatRatio.toFixed(1)})</span>
+          <span>Hariç: <strong>{excludedCount}</strong></span>
+          <span>Ort. 3D Hass.: <strong>{avgPrecisionMm > 0 ? `±${avgPrecisionMm} mm` : '—'}</strong></span>
+          <span>Ort. Ratio: <strong>{totalCount > 0 ? meanRatio.toFixed(1) : '—'}</strong></span>
+          {baselineFailures.length > 0 && (
+            <span className="text-rose-700">Başarısız: <strong>{baselineFailures.length}</strong></span>
+          )}
+        </div>
+      </div>
+
       {/* Module Overview Banner */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+      <div className="no-print bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <h2 className="text-lg font-extrabold text-slate-900">
@@ -716,47 +791,60 @@ export const BaselinesTab: React.FC<Props> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         
         {/* Left Column: Baselines Table (8 cols) */}
-        <div className="lg:col-span-8 bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
-          <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-100 pb-3">
+        <div className="lg:col-span-8 print:col-span-12 bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4 print:border-0 print:rounded-none print:p-0 print:space-y-2">
+          <div className="no-print flex items-center justify-between flex-wrap gap-2 border-b border-slate-100 pb-3">
             <div className="flex items-center gap-2">
               <Share2 className="w-4 h-4 text-sky-600" />
               <h3 className="text-sm font-bold text-slate-900">Çözülmüş Baz Vektörleri ({totalCount})</h3>
             </div>
 
-            <div className="flex items-center gap-1.5 text-xs">
+            <div className="flex items-center gap-1.5 text-xs flex-wrap">
               <Filter className="w-3.5 h-3.5 text-slate-400" />
               <button
+                type="button"
                 onClick={() => setFilterType('ALL')}
-                className={`px-2.5 py-1 rounded-lg font-semibold transition ${
+                className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
                   filterType === 'ALL' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
                 Tümü ({totalCount})
               </button>
               <button
+                type="button"
                 onClick={() => setFilterType('FIX')}
-                className={`px-2.5 py-1 rounded-lg font-semibold transition ${
+                className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
                   filterType === 'FIX' ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                 }`}
               >
                 Fix ({fixCount})
               </button>
               <button
+                type="button"
                 onClick={() => setFilterType('FLOAT')}
-                className={`px-2.5 py-1 rounded-lg font-semibold transition ${
+                className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
                   filterType === 'FLOAT' ? 'bg-amber-600 text-white' : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
                 }`}
               >
                 Float ({totalCount - fixCount})
               </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                disabled={totalCount === 0 && baselineFailures.length === 0}
+                title="Baz vektörü çözüm raporunu PDF olarak kaydet veya yazdır"
+                className="ml-1 px-3 py-1 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-lg font-semibold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5 text-slate-600" />
+                <span>PDF / Yazdır</span>
+              </button>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
+          <div className="overflow-x-auto print:overflow-visible">
+            <table className="baseline-print-table w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200 whitespace-nowrap">
-                  <th className="py-2.5 px-3">Durum</th>
+                  <th className="py-2.5 px-3 print:hidden">Durum</th>
                   <th className="py-2.5 px-3">Baz ID</th>
                   <th className="py-2.5 px-3">Başlangıç → Bitiş</th>
                   <th className="py-2.5 px-3 text-right">Uzunluk (m)</th>
@@ -766,117 +854,168 @@ export const BaselinesTab: React.FC<Props> = ({
                   <th className="py-2.5 px-3 text-center">Çözüm</th>
                   <th className="py-2.5 px-3 text-left">Tanı / Model</th>
                   <th className="py-2.5 px-3 text-center">Ratio</th>
-                  <th className="py-2.5 px-3 text-center">Ağda?</th>
-                  <th className="py-2.5 px-3 text-center">İşlem</th>
+                  <th className="py-2.5 px-2 text-right hidden print:table-cell">Süre (dk)</th>
+                  <th className="py-2.5 px-2 text-right hidden print:table-cell">Epok / SV</th>
+                  <th className="py-2.5 px-2 text-center hidden print:table-cell">Yörünge</th>
+                  <th className="py-2.5 px-3 text-center print:hidden">Ağda?</th>
+                  <th className="py-2.5 px-3 text-center print:hidden">İşlem</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
-                {filteredBaselines.length === 0 ? (
+                {totalCount === 0 ? (
                   <tr>
                     <td colSpan={12} className="py-10 text-center text-slate-400 font-sans">
                       Henüz baz vektörü bulunmuyor. İstasyonları, navigasyon ve ANTEX (.atx) dosyalarını yükledikten sonra &quot;Ağ Bazlarını Çöz&quot; veya &quot;Tekil Baz Çöz&quot; butonunu kullanınız.
                     </td>
                   </tr>
                 ) : (
-                  filteredBaselines.map((b) => {
-                    const isSelected = b.id === selectedBaselineId;
-                    const isFix = b.solutionType === 'FIX';
+                  <>
+                    {baselines.map((b) => {
+                      const isSelected = b.id === selectedBaselineId;
+                      const isFix = b.solutionType === 'FIX';
+                      const matchesFilter =
+                        filterType === 'ALL' ||
+                        (filterType === 'FIX' && isFix) ||
+                        (filterType === 'FLOAT' && !isFix);
+                      const fromLabel = stations[b.fromId]?.name || b.fromId;
+                      const toLabel = stations[b.toId]?.name || b.toId;
 
-                    return (
-                      <tr
-                        key={b.id}
-                        onClick={() => setSelectedBaselineId(b.id)}
-                        className={`hover:bg-slate-50 transition cursor-pointer ${
-                          isSelected ? 'bg-sky-50/70 font-semibold' : ''
-                        } ${b.excluded ? 'opacity-50 line-through bg-slate-50' : ''}`}
-                      >
-                        <td className="py-2.5 px-3">
-                          <span
-                            className={`inline-block w-2.5 h-2.5 rounded-full ${
-                              b.excluded ? 'bg-slate-400' : isFix ? 'bg-emerald-500' : 'bg-amber-500'
-                            }`}
-                          />
-                        </td>
-                        <td className="py-2.5 px-3 font-bold text-slate-900">
-                          <div className="flex items-center gap-1">
-                            <span>{b.id}</span>
-                            {b.exclusionReason && (
-                              <span className="text-[9px] bg-rose-100 text-rose-800 border border-rose-300 px-1 py-0.2 rounded font-sans font-bold" title={b.exclusionReason}>
-                                Dışlandı
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3 font-bold text-slate-800 font-sans whitespace-nowrap">
-                          {b.fromId} → {b.toId}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-bold text-slate-900">
-                          {b.length.toFixed(3)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right text-slate-700">{b.dX.toFixed(4)}</td>
-                        <td className="py-2.5 px-3 text-right text-slate-700">{b.dY.toFixed(4)}</td>
-                        <td className="py-2.5 px-3 text-right text-slate-700">{b.dZ.toFixed(4)}</td>
-                        <td className="py-2.5 px-3 text-center">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              isFix
-                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                : b.diagnostics?.includes('LC')
-                                ? 'bg-purple-100 text-purple-800 border border-purple-300'
-                                : 'bg-amber-100 text-amber-800 border border-amber-300'
-                            }`}
-                            title={b.diagnostics}
-                          >
-                            {b.diagnostics?.includes('LC') ? 'LC (Iono-Free)' : b.solutionType}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-left font-sans text-[10px] max-w-[240px]">
-                          <div className="text-slate-700 leading-snug" title={b.diagnostics || b.frequencyMode}>
-                            {b.diagnostics || b.frequencyMode || '—'}
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3 text-center text-slate-800 font-bold">
-                          {b.ratio ? b.ratio.toFixed(1) : '-'}
-                        </td>
-                        <td className="py-2.5 px-3 text-center">
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleToggleExclude(b.id);
-                            }}
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
-                              b.excluded
-                                ? 'bg-rose-100 text-rose-700 hover:bg-rose-200'
-                                : 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
-                            }`}
-                            title={b.excluded ? 'Ağa dahil et' : 'Ağdan çıkar'}
-                          >
-                            {b.excluded ? 'Hariç' : 'Aktif'}
-                          </button>
-                        </td>
-                        <td className="py-2.5 px-3 text-center font-sans">
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onDeleteBaseline(b.id);
-                            }}
-                            className="p-1 hover:bg-rose-100 text-slate-400 hover:text-rose-600 rounded transition"
-                            title="Bazı sil"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                      return (
+                        <tr
+                          key={b.id}
+                          onClick={() => setSelectedBaselineId(b.id)}
+                          className={`hover:bg-slate-50 transition cursor-pointer print:bg-transparent ${
+                            isSelected ? 'bg-sky-50/70 font-semibold' : ''
+                          } ${b.excluded ? 'opacity-50 line-through bg-slate-50' : ''} ${
+                            matchesFilter ? '' : 'hidden print:table-row'
+                          }`}
+                        >
+                          <td className="py-2.5 px-3 print:hidden">
+                            <span
+                              className={`inline-block w-2.5 h-2.5 rounded-full ${
+                                b.excluded ? 'bg-slate-400' : isFix ? 'bg-emerald-500' : 'bg-amber-500'
+                              }`}
+                            />
+                          </td>
+                          <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">
+                            <div className="flex items-center gap-1">
+                              <span>{b.id}</span>
+                              {b.exclusionReason && (
+                                <span className="text-[9px] bg-rose-100 text-rose-800 border border-rose-300 px-1 py-0.2 rounded font-sans font-bold" title={b.exclusionReason}>
+                                  Dışlandı
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-bold text-slate-800 font-sans whitespace-nowrap">
+                            {fromLabel} → {toLabel}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-bold text-slate-900 whitespace-nowrap">
+                            {b.length.toFixed(3)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-slate-700 whitespace-nowrap">{b.dX.toFixed(4)}</td>
+                          <td className="py-2.5 px-3 text-right text-slate-700 whitespace-nowrap">{b.dY.toFixed(4)}</td>
+                          <td className="py-2.5 px-3 text-right text-slate-700 whitespace-nowrap">{b.dZ.toFixed(4)}</td>
+                          <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                isFix
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                  : b.diagnostics?.includes('LC')
+                                  ? 'bg-purple-100 text-purple-800 border border-purple-300'
+                                  : 'bg-amber-100 text-amber-800 border border-amber-300'
+                              }`}
+                              title={b.diagnostics}
+                            >
+                              {b.diagnostics?.includes('LC') ? 'LC (Iono-Free)' : b.solutionType}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-left font-sans text-[10px] max-w-[240px] print:max-w-none">
+                            <div className="text-slate-700 leading-snug" title={b.diagnostics || b.frequencyMode}>
+                              {b.diagnostics || b.frequencyMode || '—'}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-center text-slate-800 font-bold whitespace-nowrap">
+                            {b.ratio ? b.ratio.toFixed(1) : '-'}
+                          </td>
+                          <td className="py-2.5 px-2 text-right hidden print:table-cell whitespace-nowrap">
+                            {Number.isFinite(b.durationMin) ? b.durationMin.toFixed(0) : '—'}
+                          </td>
+                          <td className="py-2.5 px-2 text-right hidden print:table-cell whitespace-nowrap">
+                            {b.commonEpochs ?? '—'} / {b.satellites ?? '—'}
+                          </td>
+                          <td className="py-2.5 px-2 text-center hidden print:table-cell whitespace-nowrap">
+                            {b.orbitSource || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-center print:hidden">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleExclude(b.id);
+                              }}
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
+                                b.excluded
+                                  ? 'bg-rose-100 text-rose-700 hover:bg-rose-200'
+                                  : 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
+                              }`}
+                              title={b.excluded ? 'Ağa dahil et' : 'Ağdan çıkar'}
+                            >
+                              {b.excluded ? 'Hariç' : 'Aktif'}
+                            </button>
+                          </td>
+                          <td className="py-2.5 px-3 text-center font-sans print:hidden">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteBaseline(b.id);
+                              }}
+                              className="p-1 hover:bg-rose-100 text-slate-400 hover:text-rose-600 rounded transition"
+                              title="Bazı sil"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+
+                    {filteredBaselines.length === 0 && (
+                      <tr className="print:hidden">
+                        <td colSpan={12} className="py-8 text-center text-slate-400 font-sans">
+                          Seçili filtreye uygun baz vektörü bulunamadı.
                         </td>
                       </tr>
-                    );
-                  })
+                    )}
+                  </>
                 )}
               </tbody>
             </table>
           </div>
+
+          {baselineFailures.length > 0 && (
+            <div className="hidden print-only mt-3 p-2.5 border border-rose-300 bg-rose-50/40 text-[9px] text-rose-900">
+              <div className="font-bold mb-1">
+                Çözüm Üretemeyen Bazlar ({baselineFailures.length})
+              </div>
+              <ul className="space-y-0.5 font-mono">
+                {baselineFailures.map((f) => (
+                  <li key={f.id}>
+                    <strong>{f.id}</strong> ({f.fromName} → {f.toName}): {f.error}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="hidden print-only mt-3 pt-2 border-t border-slate-300 text-[9px] text-slate-600">
+            Not: Tüm baz çözümleri RTKLIB-EX 2.5.1 (WASM · combined / ileri+geri) motoruyla GMT+00:00 (UTC / GPS) zaman standardında hesaplanmıştır.
+          </div>
         </div>
 
         {/* Right Column: Selected Baseline Details & 3x3 Covariance Matrix (4 cols) */}
-        <div className="lg:col-span-4 space-y-4">
+        <div className="no-print lg:col-span-4 space-y-4">
           {selectedBaseline ? (
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
