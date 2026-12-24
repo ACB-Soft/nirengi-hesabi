@@ -110,16 +110,35 @@ export function prepareStationsForRtklib(
 }
 
 /**
- * ANTEX metnindeki `TYPE / SERIAL NO` satırlarından (sondaki boşluklar kırpılmış olsa bile)
- * 20 karakterlik anten tipi kümesini çıkarır.
+ * UI eşleşmesi ve arşiv set-cover için ANTEX 20 karakter anahtarını kanonikleştirir:
+ * - Büyük harfe çevirir
+ * - Boş radomu `NONE` yapar
+ * - Boşluksuz `MODELNONE` gibi hatalı RINEX kayıtlarını ayırır
+ */
+export function canonicalAntexKey(model: string | undefined | null): string {
+  const trimmed = (model ?? '').trim();
+  if (!trimmed) return '';
+  let candidate = trimmed.toUpperCase();
+  // Boşluksuz "TRM115000.00NONE" biçimini "TRM115000.00 NONE" olarak düzelt
+  if (!/\s/.test(candidate) && candidate.length > 4 && candidate.endsWith('NONE')) {
+    candidate = `${candidate.slice(0, -4)} NONE`;
+  }
+  return toFixedAntexType20(candidate).toUpperCase();
+}
+
+/**
+ * ANTEX metnindeki `TYPE / SERIAL NO` satırlarından (sondaki boşluklar kırpılmış,
+ * radom alanı boş bırakılmış veya küçük harfli olsa bile) kanonik 20 karakterlik
+ * anten tipi kümesini çıkarır.
  */
 export function extractAntexTypesFromText(text: string): Set<string> {
   const set = new Set<string>();
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (line.length >= 76 && line.slice(60).trim() === 'TYPE / SERIAL NO') {
-      set.add(line.slice(0, 20));
+    if (line.length >= 60 && line.slice(60).trim() === 'TYPE / SERIAL NO') {
+      const key = canonicalAntexKey(line.slice(0, 20));
+      if (key) set.add(key);
     }
   }
   return set;

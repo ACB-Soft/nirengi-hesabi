@@ -7,7 +7,7 @@
  * 3x3 positive-definite variance-covariance matrix inspection, and batch network processing.
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { BaselineVector, Station, IgsSp3File, JobConfig, WorkerProgressMessage } from '../types/gnss';
 import {
   batchProcessNetworkBaselinesRtklib,
@@ -35,7 +35,7 @@ import {
   computeCommonOverlapMinutes,
   formatDurationHoursMinutes,
 } from '../utils/gnssQcGates';
-import { saveSp3FileToOpfs } from '../utils/opfsStorage';
+import { saveSp3FileToOpfs, listAtxFilesInOpfs } from '../utils/opfsStorage';
 import {
   prepareMergedAtxFileForRtklib,
   prepareStationsForRtklib,
@@ -103,9 +103,25 @@ export const BaselinesTab: React.FC<Props> = ({
     return getBlockedDurationStations(stations, minSessionMinutes);
   }, [stations, minSessionMinutes]);
 
+  const [opfsHasAtx, setOpfsHasAtx] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listAtxFilesInOpfs()
+      .then((names) => {
+        if (!cancelled) setOpfsHasAtx(names.length > 0);
+      })
+      .catch(() => {
+        if (!cancelled) setOpfsHasAtx(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [uploadedAtxFiles]);
+
   const hasSp3Orbit = !!sp3Orbit || !!loadedSp3File;
   const hasNavFiles = loadedNavFiles.length > 0;
-  const hasAtxFile = uploadedAtxFiles.length > 0;
+  const hasAtxFile = uploadedAtxFiles.length > 0 || opfsHasAtx;
   const isSolveBlocked =
     unconfirmedHeightStations.length > 0 ||
     blockedDurationStations.length > 0 ||

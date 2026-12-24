@@ -699,6 +699,13 @@ export default function App() {
     setSp3Orbit(null);
     setLoadedSp3File(null);
     setUploadedAtxFiles([]);
+    void listAtxFilesInOpfs()
+      .then((storedAtx) => {
+        if (storedAtx.length > 0) {
+          setUploadedAtxFiles(storedAtx);
+        }
+      })
+      .catch(() => {});
     setIonoParams(undefined);
     clearActiveSession();
     setActiveTab('stations');
@@ -1237,6 +1244,15 @@ export default function App() {
             config={config}
             onChangeConfig={handleChangeConfig}
             onResetConfigDefaults={handleResetConfigDefaults}
+            stations={stations}
+            onAfterAtxImport={(res) => {
+              if (res.savedAtxNames.length > 0) {
+                setUploadedAtxFiles((prev) => Array.from(new Set([...prev, ...res.savedAtxNames])));
+              }
+              if (Object.keys(res.updatedStations).length > 0) {
+                setStations((prev) => ({ ...prev, ...res.updatedStations }));
+              }
+            }}
           />
         )}
 

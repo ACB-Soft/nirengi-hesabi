@@ -56,7 +56,7 @@ import {
 } from '../utils/opfsStorage';
 import {
   loadAllAntexTypesFromOpfs,
-  toFixedAntexType20,
+  canonicalAntexKey,
 } from '../utils/antexMerger';
 import { ProjectNavFileRef } from '../utils/projectStorage';
 import {
@@ -1258,19 +1258,26 @@ export const StationsAntennaTab: React.FC<Props> = ({
                       {/* 6b. ATX Durumu */}
                       <td className="py-2 px-1.5 text-center border border-slate-200 whitespace-nowrap">
                         {(() => {
-                          const normType = toFixedAntexType20(st.antenna?.rawRinexModel || st.antenna?.model || '');
-                          const inAtx = !!normType && loadedAtxTypes.has(normType);
-                          return inAtx ? (
+                          const rawKey = canonicalAntexKey(st.antenna?.rawRinexModel);
+                          const modelKey = canonicalAntexKey(st.antenna?.model);
+                          const matchedKey =
+                            rawKey && loadedAtxTypes.has(rawKey)
+                              ? rawKey
+                              : modelKey && loadedAtxTypes.has(modelKey)
+                              ? modelKey
+                              : '';
+                          const displayKey = rawKey || modelKey;
+                          return matchedKey ? (
                             <span
                               className="text-[11px] font-semibold text-emerald-700"
-                              title={`ANTEX eşleşti: "${normType}"`}
+                              title={`ANTEX eşleşti: "${matchedKey}"`}
                             >
                               ● ATX&apos;te var
                             </span>
                           ) : (
                             <span
                               className="text-[11px] font-semibold text-rose-700"
-                              title={normType ? `ANTEX içinde bulunamadı: "${normType}"` : 'Anten tipi boş'}
+                              title={displayKey ? `ANTEX içinde bulunamadı: "${displayKey}"` : 'Anten tipi boş'}
                             >
                               ✖ ATX&apos;te yok
                             </span>

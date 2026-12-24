@@ -28,6 +28,8 @@ import {
 
 interface HomeAntennaCatalogSectionProps {
   onShowToast?: (msg: string) => void;
+  stations?: Record<string, Station>;
+  onAfterAtxImport?: (result: BatchAtxImportResult) => void;
 }
 
 export interface AntennaCatalogModalProps {
@@ -899,9 +901,15 @@ export const AntennaCatalogModal: React.FC<AntennaCatalogModalProps> = ({
 
 export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps> = ({
   onShowToast,
+  stations,
+  onAfterAtxImport,
 }) => {
   const [isCatalogModalOpen, setIsCatalogModalOpen] = useState(false);
-  const modelCount = getAllKnownAntennas().length;
+  const [catalogVersion, setCatalogVersion] = useState(0);
+  const modelCount = useMemo(() => {
+    void catalogVersion;
+    return getAllKnownAntennas().length;
+  }, [catalogVersion, isCatalogModalOpen]);
 
   return (
     <>
@@ -925,6 +933,11 @@ export const HomeAntennaCatalogSection: React.FC<HomeAntennaCatalogSectionProps>
         isOpen={isCatalogModalOpen}
         onClose={() => setIsCatalogModalOpen(false)}
         onShowToast={onShowToast}
+        stations={stations}
+        onAfterAtxImport={(res) => {
+          setCatalogVersion((v) => v + 1);
+          onAfterAtxImport?.(res);
+        }}
       />
     </>
   );

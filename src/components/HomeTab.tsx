@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { SavedProject, ProjectNavFileRef } from '../utils/projectStorage';
-import { IgsSp3File, JobConfig } from '../types/gnss';
+import { IgsSp3File, JobConfig, Station } from '../types/gnss';
+import type { BatchAtxImportResult } from '../utils/antennaCatalogManager';
 import { signBackupData } from '../utils/backupIntegrity';
 import {
   exportSecureProjectZipArchive,
@@ -54,6 +55,8 @@ interface HomeTabProps {
   config?: JobConfig;
   onChangeConfig?: (newConfig: JobConfig) => void;
   onResetConfigDefaults?: () => void;
+  stations?: Record<string, Station>;
+  onAfterAtxImport?: (result: BatchAtxImportResult) => void;
 }
 
 export const HomeTab: React.FC<HomeTabProps> = ({
@@ -72,6 +75,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   config,
   onChangeConfig,
   onResetConfigDefaults,
+  stations,
+  onAfterAtxImport,
 }) => {
   const [isLoadModalOpen, setIsLoadModalOpen] = useState(false);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
@@ -427,7 +432,11 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             </span>
           </button>
         )}
-        <HomeAntennaCatalogSection onShowToast={onShowToast} />
+        <HomeAntennaCatalogSection
+          onShowToast={onShowToast}
+          stations={stations}
+          onAfterAtxImport={onAfterAtxImport}
+        />
         {onOpenAbout && (
           <button
             type="button"

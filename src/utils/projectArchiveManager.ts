@@ -45,7 +45,7 @@ import {
   isInternalMergedAtxName,
   isIgsOfficialAtxName,
   readPlainAtxText,
-  toFixedAntexType20,
+  canonicalAntexKey,
 } from './antexMerger';
 import {
   BroadcastEphemeris,
@@ -285,7 +285,7 @@ export async function exportSecureProjectZipArchive(
       st.antenna?.rawRinexModel && st.antenna.rawRinexModel.trim()
         ? st.antenna.rawRinexModel
         : st.antenna?.model || '';
-    const norm20 = toFixedAntexType20(rawAnt);
+    const norm20 = canonicalAntexKey(rawAnt);
     if (norm20) requiredAntennaTypes.add(norm20);
   }
 
